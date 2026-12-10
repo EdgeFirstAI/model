@@ -141,25 +141,28 @@ dependencies = [
 
 [[package]]
 name = "ara2"
-version = "0.16.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61eeaae1ec18503507cd271e60aeb5b4d590e5e169751e248a3e7cfe4877a737"
+checksum = "ffe3a5d03cfc338396b51e6ce9d8846beea375bef9b7043e3ddc8dd23de92952"
 dependencies = [
  "ara2-sys",
- "edgefirst-hal",
+ "edgefirst-image",
+ "edgefirst-tensor",
+ "libc",
  "libloading 0.9.0",
  "log",
  "ndarray 0.17.2",
  "serde",
  "serde_json",
- "zip 8.6.0",
+ "serde_yaml_ng",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "ara2-sys"
-version = "0.16.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6638c3a60a34b70e36af8f272ae70896106b9d1907b2cae316b7f9866c6df4a"
+checksum = "1c25e933e255079523f723711557a781b25579c48a630ea724f154a6a5ad2579"
 dependencies = [
  "libloading 0.9.0",
 ]
@@ -195,9 +198,9 @@ dependencies = [
 
 [[package]]
 name = "argminmax"
-version = "0.6.3"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70f13d10a41ac8d2ec79ee34178d61e6f47a29c2edfe7ef1721c7383b0359e65"
+checksum = "088a9c28ca36500c581f9f54b63460492d2b4f71e1e61d176e8fb79565109b01"
 dependencies = [
  "num-traits",
 ]
@@ -355,6 +358,12 @@ name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "base64ct"
@@ -640,6 +649,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -767,16 +785,6 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
  "typenum",
-]
-
-[[package]]
-name = "ctor"
-version = "1.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
-dependencies = [
- "link-section",
- "linktime-proc-macro",
 ]
 
 [[package]]
@@ -1012,30 +1020,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "edgefirst-codec"
-version = "0.28.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32c68c085e8c1e8f6fc4f7c1a4928234513cc6f4d08bd1e5832cd134815e4417"
-dependencies = [
- "edgefirst-tensor 0.28.3",
- "kamadak-exif",
- "libc",
- "libloading 0.9.0",
- "log",
- "nix 0.31.3",
- "num-traits",
- "tracing",
- "zune-png",
-]
-
-[[package]]
 name = "edgefirst-decoder"
-version = "0.28.3"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ce4c6b12b2354c2cd1e382bd9243f20f14db2348c95c57a19bc6516d952e81b"
+checksum = "1c6c1ec36f76c5532a68910c3b32e3e29ec4b863952d2ec44be3c0cf612603ca"
 dependencies = [
  "argminmax",
- "edgefirst-tensor 0.28.3",
+ "edgefirst-decoder-abi",
+ "edgefirst-kernels",
+ "edgefirst-tensor",
  "half",
  "log",
  "ndarray 0.17.2",
@@ -1049,10 +1042,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "edgefirst-egl"
-version = "0.28.3"
+name = "edgefirst-decoder-abi"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83028fb8eafd530d13f1b30af39e730a4661d66e1098966de499fe611b852269"
+checksum = "347ef61aa1f79e5f98316a29cfaab0cfc6ef54480ef886c36f8fa91a42ee1dae"
+
+[[package]]
+name = "edgefirst-egl"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68e4b1558d4904997228a502d51781efe6d05adf0a16be393f050a0c6ffebcba"
 dependencies = [
  "libc",
  "libloading 0.9.0",
@@ -1083,45 +1082,29 @@ dependencies = [
 
 [[package]]
 name = "edgefirst-gl"
-version = "0.28.3"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37f715945ba1cc41d97e7841b2848dad8afe4187be335db7c13cd7696b87a057"
+checksum = "21fad8a6950cc0353c9cbb6a0bf2f5e8926133e7ba3087017fbd10f9e6e0967d"
 dependencies = [
  "gl_generator",
 ]
 
 [[package]]
-name = "edgefirst-hal"
-version = "0.28.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd87613d275559628a8a18966a9f34e156b9ab514117743f8d0fb3e7998de84e"
-dependencies = [
- "edgefirst-codec",
- "edgefirst-decoder",
- "edgefirst-image",
- "edgefirst-tensor 0.28.3",
- "tracing",
- "tracing-chrome",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "edgefirst-image"
-version = "0.28.3"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f335de0bc18f23daa74239d3ca2f8edc80af4731e134b94f3ae0ca88d34391a"
+checksum = "b699b9c68a28555648d281995d373ab16d1b51dae03ea635dd5251a6f6119cb8"
 dependencies = [
- "ctor",
  "dma-heap",
  "drm-fourcc",
- "edgefirst-codec",
  "edgefirst-decoder",
+ "edgefirst-decoder-abi",
  "edgefirst-egl",
  "edgefirst-gbm",
  "edgefirst-gl",
- "edgefirst-tensor 0.28.3",
+ "edgefirst-kernels",
+ "edgefirst-tensor",
  "enum_dispatch",
- "env_logger",
  "fast_image_resize",
  "four-char-code",
  "g2d-sys",
@@ -1132,12 +1115,21 @@ dependencies = [
  "libloading 0.9.0",
  "log",
  "ndarray 0.17.2",
- "ndarray-stats",
  "num-traits",
  "rayon",
  "tokio",
  "tracing",
  "yuv",
+]
+
+[[package]]
+name = "edgefirst-kernels"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63d34446d028fbfb92fabdd68f724df70fba7898e7ae680e7518ceba9a1edea0"
+dependencies = [
+ "half",
+ "tracing",
 ]
 
 [[package]]
@@ -1147,9 +1139,10 @@ dependencies = [
  "ara2",
  "async-pidfd",
  "clap",
- "edgefirst-hal",
+ "edgefirst-decoder",
+ "edgefirst-image",
  "edgefirst-schemas",
- "edgefirst-tensor 0.34.1",
+ "edgefirst-tensor",
  "edgefirst-tflite",
  "edgefirst-tracker",
  "gethostname",
@@ -1160,6 +1153,7 @@ dependencies = [
  "nix 0.30.1",
  "pidfd_getfd",
  "serde_json",
+ "serde_yaml_ng",
  "tokio",
  "tracing",
  "tracing-journald",
@@ -1183,13 +1177,13 @@ dependencies = [
 
 [[package]]
 name = "edgefirst-tensor"
-version = "0.28.3"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c4caf431771e88b05bd67a10f8cf487d89306d4902ffbd6f71c6fd376d87797"
+checksum = "20b6686340800b096dc51ea5839f5af289b69e61d554cee26e6a8132be33b050"
 dependencies = [
- "ctor",
  "dma-heap",
- "env_logger",
+ "edgefirst-tensor-abi",
+ "edgefirst-tensor-ffi",
  "half",
  "libc",
  "libloading 0.9.0",
@@ -1200,69 +1194,60 @@ dependencies = [
  "serde",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "edgefirst-tensor"
-version = "0.34.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c2b92fd988651c5e0cd163884ef77d15acb7b57a4964a7adb9d1cfa9abb7660"
-dependencies = [
- "dma-heap",
- "edgefirst-tensor-abi",
- "half",
- "libc",
- "libloading 0.9.0",
- "log",
- "nix 0.31.3",
- "num-traits",
- "serde",
- "tracing",
- "uuid",
  "windows",
 ]
 
 [[package]]
 name = "edgefirst-tensor-abi"
-version = "0.34.1"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49b3ee0f7b7eff1a0b8f1a9d76d8ae18ed3865f5eb66e50b631a673d6cf76f72"
+checksum = "954bc5a230ef9163b0cd705bbc4b79a9e0db4132ecf796c508bfce98d38280a2"
+
+[[package]]
+name = "edgefirst-tensor-ffi"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa10cd6a763887946c5ce423519c9ddbc38f0c90c773d902b88e66f11dd35d53"
+dependencies = [
+ "edgefirst-tensor-abi",
+]
 
 [[package]]
 name = "edgefirst-tflite"
-version = "0.7.0"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b844470aade1134e5784b7fd3946b7aefe19c47bdc0c0520dc8e82b344015b3"
+checksum = "ed0d4d671158bc464ce314e7776b4353128971944084caff4442490c7dccefe8"
 dependencies = [
  "edgefirst-tflite-sys",
  "flatbuffers",
- "libloading 0.8.9",
+ "libloading 0.9.0",
  "log",
- "num-derive",
+ "num-derive 0.5.1",
  "num-traits",
- "zip 2.4.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "edgefirst-tflite-sys"
-version = "0.7.0"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7822ab607af969a9430f3b9ac947a31a2cc90c1c18807ac1ddd900b09610cc53"
+checksum = "bdb6766e6c972f39299529f70eaea8233985d5c67a2dee11debea02426e60bad"
 dependencies = [
  "flate2",
- "libloading 0.8.9",
+ "libloading 0.9.0",
  "log",
  "tar",
  "ureq",
- "zip 2.4.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "edgefirst-tracker"
-version = "0.28.3"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eea707ab54807015557046c0b8c2b7f0384b64e1a3441ae1390ee4e3fbffbfd7"
+checksum = "348c5e68339d5b7dab7f56da8f52ec0de707b26dc0a0a07f9f50f73edfc3de3c"
 dependencies = [
+ "edgefirst-tensor",
  "enum_dispatch",
  "lapjv",
  "log",
@@ -1289,29 +1274,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "env_filter"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "900d271a03799a1ee8d1ca9b19893b48ca674a9284fefcfb85f05e74ed314217"
-dependencies = [
- "log",
- "regex",
-]
-
-[[package]]
-name = "env_logger"
-version = "0.11.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de671bd27a75a797dc9ae289ba1e77276e75e2026408aab65185384e2d5cd3f6"
-dependencies = [
- "anstream",
- "anstyle",
- "env_filter",
- "jiff",
- "log",
 ]
 
 [[package]]
@@ -2407,18 +2369,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "link-section"
-version = "0.19.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39c29a617ce3df32c08497bdc1ab6e2376e0b17948ac166a2fbe5977c5954cd9"
-
-[[package]]
-name = "linktime-proc-macro"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2841,6 +2791,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-derive"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
+]
+
+[[package]]
 name = "num-integer"
 version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2957,7 +2918,7 @@ version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "serde_core",
 ]
 
@@ -3498,7 +3459,7 @@ dependencies = [
  "maybe-rayon",
  "new_debug_unreachable",
  "noop_proc_macro",
- "num-derive",
+ "num-derive 0.4.2",
  "num-traits",
  "paste",
  "profiling",
@@ -3609,18 +3570,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.4",
-]
-
-[[package]]
-name = "regex"
-version = "1.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
 ]
 
 [[package]]
@@ -4013,7 +3962,7 @@ version = "3.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee78f1fbe43ac4a0e47aadb3dbd357b69eb0d3793e948624cd03dd2750ab1c0a"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "bs58",
  "chrono",
  "hex",
@@ -4605,17 +4554,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing-chrome"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf0a738ed5d6450a9fb96e86a23ad808de2b727fd1394585da5cdd6788ffe724"
-dependencies = [
- "serde_json",
- "tracing-core",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "tracing-core"
 version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4740,9 +4678,9 @@ dependencies = [
 
 [[package]]
 name = "typed-path"
-version = "0.12.3"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typeid"
@@ -4813,17 +4751,30 @@ dependencies = [
 
 [[package]]
 name = "ureq"
-version = "2.12.1"
+version = "3.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
+checksum = "9a7ac20be9b7726e0bbdbf974c059676d9acb1cd414961f570a4e8231cacd7fc"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "log",
- "once_cell",
+ "percent-encoding",
  "rustls",
  "rustls-pki-types",
- "url",
- "webpki-roots 0.26.11",
+ "ureq-proto",
+ "utf8-zero",
+ "webpki-roots",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841583fc36089d7d59419568ae157f43a5a03a2e5a81ba87c77d1596ef46e922"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
 ]
 
 [[package]]
@@ -4843,6 +4794,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -5007,15 +4964,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b96554aa2acc8ccdb7e1c9a58a7a68dd5d13bccc69cd124cb09406db612a1c9b"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -5609,7 +5557,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4dd110109f4f89450491bd8942152020f632eb86d8fac10349a186185f654873"
 dependencies = [
  "async-trait",
- "base64",
+ "base64 0.22.1",
  "bytes",
  "flume",
  "futures",
@@ -5627,7 +5575,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "webpki-roots 1.0.9",
+ "webpki-roots",
  "x509-parser",
  "zenoh-buffers",
  "zenoh-codec",
@@ -5698,7 +5646,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a123220c7aedf285cfeaaaf2f05d88787a164a92fa5c64c09156b861feb16134"
 dependencies = [
  "async-trait",
- "base64",
+ "base64 0.22.1",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
@@ -5711,7 +5659,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
- "webpki-roots 1.0.9",
+ "webpki-roots",
  "x509-parser",
  "zenoh-config",
  "zenoh-core",
@@ -6041,23 +5989,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "2.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50"
-dependencies = [
- "arbitrary",
- "crc32fast",
- "crossbeam-utils",
- "displaydoc",
- "flate2",
- "indexmap 2.14.0",
- "memchr",
- "thiserror 2.0.20",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
 version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f852905151ac8d4d06fdca66520a661c09730a74c6d4e2b0f27b436b382e532"
@@ -6065,7 +5996,7 @@ dependencies = [
  "aes",
  "arbitrary",
  "bzip2",
- "constant_time_eq",
+ "constant_time_eq 0.3.1",
  "crc32fast",
  "deflate64",
  "flate2",
@@ -6085,14 +6016,22 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
+ "constant_time_eq 0.6.2",
  "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
  "indexmap 2.14.0",
+ "libc",
  "memchr",
+ "nix 0.31.3",
  "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zopfli",
 ]
 
 [[package]]
@@ -6169,14 +6108,4 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
-]
-
-[[package]]
-name = "zune-png"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a321146329f7617ba0a5b26982cba45b7ce78163135aba78be25850aefcea80"
-dependencies = [
- "zune-core",
- "zune-inflate",
 ]

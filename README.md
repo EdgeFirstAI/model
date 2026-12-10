@@ -448,6 +448,7 @@ edgefirst-model --help
 - `--threshold <FLOAT>` - Detection score threshold (default: `0.45`)
 - `--iou <FLOAT>` - NMS IoU threshold (default: `0.45`)
 - `--max-boxes <N>` - Maximum detections per frame (default: `100`)
+- `--pipeline` - Overlap preprocessing, inference and decoding of consecutive frames on separate threads. Needs a runtime with fd-backed tensors (ARA-2); other runtimes run serially (default: off)
 
 **Tracking Options:**
 

@@ -76,6 +76,14 @@ LABELS="label"
 SSD_MODEL="false"
 
 # ---------------------------------------------------------------------------
+# Pipelined Inference
+# ---------------------------------------------------------------------------
+# Overlap preprocessing, inference and decoding of consecutive frames on
+# separate threads. Needs a runtime with fd-backed tensors (ARA-2); other
+# runtimes run serially.
+PIPELINE="false"
+
+# ---------------------------------------------------------------------------
 # Object Tracking (ByteTrack)
 # ---------------------------------------------------------------------------
 # Enable multi-object tracking. Must be true for the other TRACK_* parameters

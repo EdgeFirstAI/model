@@ -17,9 +17,9 @@ use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::Instant;
 
-use edgefirst_hal::decoder::Quantization;
-use edgefirst_hal::image::ImageProcessor;
-use edgefirst_hal::tensor::{
+use edgefirst_decoder::Quantization;
+use edgefirst_image::ImageProcessor;
+use edgefirst_tensor::{
     DType, PixelFormat, PlaneDescriptor, Tensor, TensorDyn, TensorMapTrait, TensorMemory,
     TensorTrait,
 };
@@ -307,7 +307,7 @@ impl TfLiteRuntime {
             if let Some(q) = output_quants[i].as_ref()
                 && !matches!(dtype, DType::F16 | DType::F32 | DType::F64)
             {
-                let _ = t.set_quantization(edgefirst_hal::tensor::Quantization::per_tensor(
+                let _ = t.set_quantization(edgefirst_tensor::Quantization::per_tensor(
                     q.scale,
                     q.zero_point,
                 ));

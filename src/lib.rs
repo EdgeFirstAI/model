@@ -7,16 +7,17 @@ pub mod fps;
 pub mod letterbox;
 pub mod masks;
 pub mod model;
+pub mod pipeline;
 pub mod recycle;
 pub mod runtime;
 
 /// Newtype wrapper to bridge `edgefirst_tracker::DetectionBox` for
-/// `edgefirst_hal::decoder::DetectBox`.
+/// `edgefirst_decoder::DetectBox`.
 ///
 /// Owns the box by value: `ByteTrack` retains the most recent box per
 /// tracklet, so a borrowed wrapper would dangle across frames.
 #[derive(Clone, Copy, Debug)]
-pub struct TrackerBox(pub edgefirst_hal::decoder::DetectBox);
+pub struct TrackerBox(pub edgefirst_decoder::DetectBox);
 
 impl edgefirst_tracker::DetectionBox for TrackerBox {
     fn bbox(&self) -> [f32; 4] {
@@ -37,13 +38,25 @@ impl edgefirst_tracker::DetectionBox for TrackerBox {
     }
 }
 
+/// Mask bytes of a decoded segmentation, row-major `[H, W, C]`.
+///
+/// Returns an empty vector when the mask is not a readable `U8` tensor.
+pub fn segmentation_bytes(seg: &edgefirst_decoder::Segmentation) -> Vec<u8> {
+    use edgefirst_tensor::{TensorMapTrait, TensorTrait};
+    seg.segmentation
+        .as_u8()
+        .and_then(|t| t.map().ok())
+        .map(|m| m.as_slice().to_vec())
+        .unwrap_or_default()
+}
+
 use crate::buildmsgs::*;
 use args::{Args, LabelSetting};
 use async_pidfd::PidFd;
-use edgefirst_hal::tensor::PixelLayout;
 use edgefirst_schemas::{
     self, builtin_interfaces::Time, edgefirst_msgs::CameraFrame, tensor::TensorPlaneView,
 };
+use edgefirst_tensor::PixelLayout;
 use log::{error, info, trace, warn};
 use nix::{
     sys::time::TimeValLike,
