@@ -55,9 +55,14 @@ impl EmbeddedConfig {
                         .map(|o| !o.is_empty())
                 })
                 .unwrap_or(false),
-            EmbeddedConfig::Yaml(text) => text
-                .lines()
-                .any(|line| line.trim_end().starts_with("outputs:")),
+            EmbeddedConfig::Yaml(text) => serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+                .ok()
+                .and_then(|v| {
+                    v.get("outputs")
+                        .and_then(|o| o.as_sequence())
+                        .map(|o| !o.is_empty())
+                })
+                .unwrap_or(false),
         }
     }
 }
@@ -354,6 +359,12 @@ mod tests {
         assert!(!empty.declares_outputs());
         let yaml = EmbeddedConfig::Yaml("model:\n  task: segment\n".into());
         assert!(!yaml.declares_outputs());
+        let empty = EmbeddedConfig::Yaml("outputs: []\n".into());
+        assert!(!empty.declares_outputs());
+        let nested = EmbeddedConfig::Yaml("model:\n  outputs:\n    - type: boxes\n".into());
+        assert!(!nested.declares_outputs());
+        let invalid = EmbeddedConfig::Yaml("outputs: [\n".into());
+        assert!(!invalid.declares_outputs());
     }
 
     #[test]
@@ -362,6 +373,10 @@ mod tests {
         assert!(json.declares_outputs());
         let yaml = EmbeddedConfig::Yaml("outputs:\n  - type: boxes\n".into());
         assert!(yaml.declares_outputs());
+        let quoted = EmbeddedConfig::Yaml("\"outputs\":\n  - type: boxes\n".into());
+        assert!(quoted.declares_outputs());
+        let flow = EmbeddedConfig::Yaml(r#"{"outputs": [{"type": "boxes"}]}"#.into());
+        assert!(flow.declares_outputs());
     }
 
     #[test]

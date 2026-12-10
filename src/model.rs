@@ -357,6 +357,55 @@ pub fn guess_model_config(
     None
 }
 
+/// Box range above which a YOLO box output holds pixel coordinates.
+const PIXEL_BOX_RANGE: f32 = 4.0;
+
+/// Largest magnitude a quantized output of `dtype` with `quant`
+/// `(scale, zero_point)` can represent, or `None` for float outputs and
+/// outputs without quantization.
+pub fn quantized_range(dtype: DType, quant: Option<(f32, i32)>) -> Option<f32> {
+    let (scale, zero_point) = quant?;
+    let (min, max) = match dtype {
+        DType::U8 => (0, i64::from(u8::MAX)),
+        DType::I8 => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        DType::U16 => (0, i64::from(u16::MAX)),
+        DType::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        DType::U32 => (0, i64::from(u32::MAX)),
+        DType::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => return None,
+    };
+    let zero_point = i64::from(zero_point);
+    let steps = (max - zero_point).abs().max((min - zero_point).abs());
+    Some(scale.abs() * steps as f32)
+}
+
+/// Mark the Ultralytics box outputs of `config` as pixel coordinates
+/// (`normalized: Some(false)`) when the model output of the same shape can
+/// represent values above [`PIXEL_BOX_RANGE`].
+///
+/// `outputs` holds each model output's shape and its [`quantized_range`].
+/// Boxes of outputs without a range keep their `normalized` setting.
+pub fn mark_pixel_space_boxes(config: &mut ConfigOutputs, outputs: &[(&[usize], Option<f32>)]) {
+    for output in &mut config.outputs {
+        let (shape, normalized) = match output {
+            ConfigOutput::Detection(d) if d.decoder == DecoderType::Ultralytics => {
+                (&d.shape, &mut d.normalized)
+            }
+            ConfigOutput::Boxes(b) if b.decoder == DecoderType::Ultralytics => {
+                (&b.shape, &mut b.normalized)
+            }
+            _ => continue,
+        };
+        let range = outputs
+            .iter()
+            .find(|(s, _)| *s == shape.as_slice())
+            .and_then(|(_, range)| *range);
+        if range.is_some_and(|r| r > PIXEL_BOX_RANGE) {
+            *normalized = Some(false);
+        }
+    }
+}
+
 fn guess_modelpack_segmentation(
     shape: [&[usize]; 1],
     quant: [&Option<(f32, i32)>; 1],
@@ -436,7 +485,7 @@ fn guess_yolo_detection(
             quantization,
             shape: shape.to_vec(),
             dshape,
-            normalized: Some(false),
+            normalized: None,
         },
     )]))
 }
@@ -742,7 +791,7 @@ fn guess_yolo_split_det(
             quantization: quant0,
             shape: shape0.to_vec(),
             dshape: dshape.0,
-            normalized: Some(false),
+            normalized: None,
         }),
         ConfigOutput::Scores(Scores {
             decoder: DecoderType::Ultralytics,
@@ -1118,7 +1167,7 @@ fn guess_yolo_split_segdet(
             quantization: quant0,
             shape: shape0.to_vec(),
             dshape: dshape.0,
-            normalized: Some(false),
+            normalized: None,
         }),
         ConfigOutput::Protos(Protos {
             decoder: DecoderType::Ultralytics,
@@ -1244,7 +1293,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(b.decoder, DecoderType::Ultralytics);
-        assert_eq!(b.normalized, Some(false));
+        assert_eq!(b.normalized, None);
     }
 
     #[test]
@@ -1284,12 +1333,83 @@ mod tests {
             unreachable!()
         };
         assert_eq!(b.shape, boxes);
-        assert_eq!(b.normalized, Some(false));
+        assert_eq!(b.normalized, None);
         let ConfigOutput::Protos(p) = &cfg.outputs[1] else {
             unreachable!()
         };
         assert_eq!(p.shape, protos);
         assert!(p.dshape.contains(&(DimName::NumProtos, 32)));
+    }
+
+    #[test]
+    fn quantized_range_covers_integer_types() {
+        assert_eq!(quantized_range(DType::U8, Some((0.5, 0))), Some(127.5));
+        assert_eq!(quantized_range(DType::I8, Some((1.0, 127))), Some(255.0));
+        assert_eq!(
+            quantized_range(DType::I16, Some((0.02, 0))),
+            Some(0.02 * 32768.0)
+        );
+        assert_eq!(quantized_range(DType::U16, Some((1.0, 0))), Some(65535.0));
+        assert!(quantized_range(DType::I32, Some((1.0, 0))).is_some());
+        assert!(quantized_range(DType::U32, Some((1.0, 0))).is_some());
+        assert_eq!(quantized_range(DType::F32, Some((1.0, 0))), None);
+        assert_eq!(quantized_range(DType::I8, None), None);
+    }
+
+    #[test]
+    fn pixel_space_boxes_follow_their_quantized_range() {
+        let none = None;
+        let det = vec![1, 84, 8400];
+        let pixel = Some(quantized_range(DType::I16, Some((0.02, 0))).unwrap());
+        let unit = Some(quantized_range(DType::U8, Some((1.0 / 255.0, 0))).unwrap());
+
+        let mut cfg = guess_yolo_detection([&det], [&none]).unwrap();
+        mark_pixel_space_boxes(&mut cfg, &[(det.as_slice(), unit)]);
+        let ConfigOutput::Detection(d) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(d.normalized, None);
+
+        mark_pixel_space_boxes(&mut cfg, &[(det.as_slice(), pixel)]);
+        let ConfigOutput::Detection(d) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(d.normalized, Some(false));
+
+        let protos = vec![1, 160, 160, 32];
+        let segdet = vec![1, 116, 8400];
+        let mut cfg = guess_yolo_segdet([&protos, &segdet], [&none, &none]).unwrap();
+        mark_pixel_space_boxes(
+            &mut cfg,
+            &[(protos.as_slice(), pixel), (segdet.as_slice(), pixel)],
+        );
+        assert!(cfg.outputs.iter().any(|o| matches!(
+            o,
+            ConfigOutput::Detection(d) if d.normalized == Some(false)
+        )));
+
+        let shapes = vec![vec![1, 4, 8400], vec![1, 80, 8400]];
+        let mut cfg = guess_model_config(&shapes, &[None, None]).unwrap();
+        mark_pixel_space_boxes(
+            &mut cfg,
+            &[(shapes[0].as_slice(), pixel), (shapes[1].as_slice(), None)],
+        );
+        let ConfigOutput::Boxes(b) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(b.normalized, Some(false));
+    }
+
+    #[test]
+    fn modelpack_boxes_are_never_marked_pixel_space() {
+        let boxes = vec![1, 8400, 1, 4];
+        let scores = vec![1, 8400, 80];
+        let mut cfg = guess_model_config(&[boxes.clone(), scores], &[None, None]).unwrap();
+        mark_pixel_space_boxes(&mut cfg, &[(boxes.as_slice(), Some(1000.0))]);
+        let ConfigOutput::Boxes(b) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(b.normalized, None);
     }
 
     #[test]

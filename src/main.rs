@@ -16,7 +16,10 @@ use edgefirst_model::{
     heart_beat,
     letterbox::LetterboxTransform,
     masks::mask_thread,
-    model::{ModelContext, camera_frame_to_tensor_dyn, decode_tensors, guess_model_config},
+    model::{
+        ModelContext, camera_frame_to_tensor_dyn, decode_tensors, guess_model_config,
+        mark_pixel_space_boxes, quantized_range,
+    },
     pipeline::{Pipeline, Prepare},
     realtime_ns,
     recycle::{RecycleWindow, SkipLog},
@@ -518,9 +521,6 @@ async fn run() -> ExitCode {
     } else {
         warn!("No edgefirst config with outputs provided, guessing config based on model shape");
 
-        // The decoder was given the model input dimensions via
-        // `with_input_dims`, so it normalises pixel-space box coordinates
-        // itself — no manual `1/input_dim` scale fold is needed here.
         let output_quants: Vec<Option<(f32, i32)>> = (0..runtime.output_count())
             .map(|i| {
                 runtime
@@ -531,7 +531,22 @@ async fn run() -> ExitCode {
 
         let config = guess_model_config(&model_ctx.output_shapes, &output_quants);
         info!("Model has shape: {:?}", model_ctx.output_shapes);
-        if let Some(cfg) = config {
+        if let Some(mut cfg) = config {
+            // Boxes marked as pixel coordinates are divided by the
+            // `with_input_dims` size in the decoder.
+            let outputs: Vec<(&[usize], Option<f32>)> = model_ctx
+                .output_shapes
+                .iter()
+                .zip(&output_quants)
+                .enumerate()
+                .map(|(i, (shape, quant))| {
+                    (
+                        shape.as_slice(),
+                        quantized_range(runtime.output_dtype(i), *quant),
+                    )
+                })
+                .collect();
+            mark_pixel_space_boxes(&mut cfg, &outputs);
             info!("Guessed model config: {:?}", cfg);
             decoder_builder = decoder_builder.with_config(cfg);
         } else {
@@ -557,7 +572,11 @@ async fn run() -> ExitCode {
         match model_type_ {
             ModelPackSegDet { .. } | ModelPackSegDetSplit { .. } => (true, true, false),
             ModelPackDet { .. } | ModelPackDetSplit { .. } => (true, false, false),
-            ModelPackSeg { .. } | Semantic => (false, true, false),
+            ModelPackSeg { .. } => (false, true, false),
+            Semantic => {
+                error!("Models with a `decoder: semantic` output are not supported");
+                return ExitCode::FAILURE;
+            }
             YoloDet { .. }
             | YoloSplitDet { .. }
             | YoloEndToEndDet { .. }

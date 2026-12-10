@@ -251,10 +251,11 @@ impl Ara2Runtime {
             }
             output_tensors.push(t);
         }
-        info!(
-            "ARA-2 {} tensors: input written and outputs read in place",
-            if fd_backed { "fd-backed" } else { "heap" }
-        );
+        if fd_backed {
+            info!("ARA-2 fd-backed tensors: input written and outputs read in place");
+        } else {
+            info!("ARA-2 heap tensors: input staged and outputs copied on the CPU");
+        }
 
         // 7. ARA-2 always wants planar RGB input; the int8/uint8 distinction is
         //    carried by `input_dtype`, not the pixel format.
