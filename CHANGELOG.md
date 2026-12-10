@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PIPELINE` (`--pipeline`, default off) runs preprocessing, inference and decoding of consecutive frames on separate threads with two input and two output buffers, for ARA-2 models with fd-backed tensors. Each frame is prepared just before the NPU is expected to need it. Other runtimes run serially (EDGEAI-3056).
+- With `PIPELINE`, the service exits with a failure when one inference runs longer than 2 s, so systemd restarts it (EDGEAI-3056).
+
 ### Fixed
 
 - `CameraFrame` tensors whose `format` is a HAL wire name (`rgb8`, `rgba8`, `bgra8`, `mono8`, `YUYV`, `NV12`, ...) are now decoded. Format names are resolved through `edgefirst_tensor::PixelFormat::from_str_code`; V4L2 fourcc text (`RGB3`, `GREY`, `AB24`, ...) is still accepted (EDGEAI-2196).
@@ -15,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Added a direct dependency on `edgefirst-tensor` 0.34.1 (`static` feature only) for the shared tensor vocabulary (EDGEAI-2196).
+- Moved from `edgefirst-hal` 0.28 to the HAL 0.42 crates `edgefirst-image`, `edgefirst-decoder`, `edgefirst-tensor` and `edgefirst-tracker`, `ara2` 0.16 to 0.27, and `edgefirst-tflite` 0.7 to 0.11 (EDGEAI-3056).
+- ARA-2 model tensors are DMA-BUF when the proxy session can pass file descriptors: the planar model input is written in place by the OpenGL backend and the decoder reads the outputs in place. Otherwise tensors are heap memory, as before (EDGEAI-3056).
 - Minimum supported Rust version declared as 1.94 (`rust-version`), as required by `edgefirst-tensor`; README and CONTRIBUTING updated from 1.90 (EDGEAI-2196).
 
 ## [2.11.1] - 2026-10-05

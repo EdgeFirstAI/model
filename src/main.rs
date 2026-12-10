@@ -2,12 +2,9 @@
 // Copyright (c) 2025 Au-Zone Technologies. All Rights Reserved.
 
 use clap::Parser;
-use edgefirst_hal::decoder::DecoderBuilder;
-use edgefirst_hal::image::{
-    ComputeBackend, Flip, ImageProcessor, ImageProcessorConfig, ImageProcessorTrait, Rotation,
-};
-use edgefirst_hal::tensor::{
-    CpuAccess, DType, PixelFormat, TensorDyn, TensorMapTrait, TensorTrait,
+use edgefirst_decoder::DecoderBuilder;
+use edgefirst_image::{
+    ComputeBackend, ConvertOptions, ImageProcessor, ImageProcessorConfig, ImageProcessorTrait,
 };
 use edgefirst_model::{
     StampTimeline,
@@ -19,12 +16,19 @@ use edgefirst_model::{
     heart_beat,
     letterbox::LetterboxTransform,
     masks::mask_thread,
-    model::{ModelContext, camera_frame_to_tensor_dyn, decode_outputs, guess_model_config},
+    model::{ModelContext, camera_frame_to_tensor_dyn, decode_tensors, guess_model_config},
+    pipeline::{Pipeline, Prepare},
     realtime_ns,
     recycle::{RecycleWindow, SkipLog},
-    runtime, time_to_ns, wait_for_camera_frame, zenoh_timestamp,
+    runtime::{
+        self,
+        ara2::{Ara2Input, Ara2Output},
+    },
+    time_to_ns, wait_for_camera_frame, zenoh_timestamp,
 };
+use edgefirst_schemas::builtin_interfaces::Time;
 use edgefirst_schemas::sensor_msgs::CameraInfo;
+use edgefirst_tensor::{CpuAccess, DType, PixelFormat, TensorDyn, TensorMapTrait, TensorTrait};
 use log::{error, info, trace, warn};
 use std::{
     process::ExitCode,
@@ -32,11 +36,17 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use tokio::task::block_in_place;
 use tracing::info_span;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{Layer, Registry, layer::SubscriberExt};
 use tracy_client::frame_mark;
-use zenoh::bytes::{Encoding, ZBytes};
+use zenoh::{
+    bytes::{Encoding, ZBytes},
+    handlers::FifoChannelHandler,
+    pubsub::Subscriber,
+    sample::Sample,
+};
 
 /// Global shutdown flag for graceful termination.
 /// This is critical for coverage instrumentation - LLVM uses atexit() handlers
@@ -112,6 +122,196 @@ fn populate_input_tensor(
         dst.copy_from_slice(pixels);
     }
     Ok(())
+}
+
+/// Input sets the pre thread fills while the NPU reads another.
+const PIPELINE_INPUTS: usize = 2;
+/// Output sets the NPU writes while the main loop decodes another.
+const PIPELINE_OUTPUTS: usize = 2;
+
+/// A camera frame rendered into a model input.
+struct FrameInfo {
+    stamp: Time,
+    frame_id: String,
+    letterbox: LetterboxTransform,
+    /// Time from the start of `convert` until the input was ready.
+    preprocess: Duration,
+}
+
+/// Per-frame timing reported in the output messages.
+struct StageTimes {
+    input: Duration,
+    model: Duration,
+    output: Duration,
+}
+
+/// Receives camera frames and renders them into model inputs.
+struct Preprocess {
+    processor: ImageProcessor,
+    sub_camera: Subscriber<FifoChannelHandler<Sample>>,
+    recycle: RecycleWindow,
+    skip_log: SkipLog,
+    in_w: usize,
+    in_h: usize,
+}
+
+impl Preprocess {
+    /// Letterbox the newest camera frame into `dst`. Returns `None` when no
+    /// usable frame arrived.
+    fn frame(&mut self, dst: &mut TensorDyn) -> Option<FrameInfo> {
+        let frame = {
+            let _span = info_span!("wait_for_camera_frame").entered();
+            wait_for_camera_frame(
+                &self.sub_camera,
+                Duration::from_millis(100),
+                &mut self.recycle,
+            )?
+        };
+        trace!("Received camera frame");
+
+        let stamp_ns = time_to_ns(frame.stamp());
+        let now_ns = realtime_ns();
+        if self.recycle.is_stale(stamp_ns, now_ns) {
+            if let Some(skipped) = self.skip_log.record(std::time::Instant::now()) {
+                warn!(
+                    "skipped {skipped} camera frame(s) older than {:.0} ms (newest {:.0} ms); their camera buffer may be overwritten",
+                    self.recycle.window_ns() as f64 * 1e-6,
+                    now_ns.saturating_sub(stamp_ns) as f64 * 1e-6
+                );
+            }
+            return None;
+        }
+
+        let src_image = match block_in_place(|| camera_frame_to_tensor_dyn(&self.processor, &frame))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                error!("Could not create source image: {e:?}");
+                return None;
+            }
+        };
+
+        // Aspect-preserving fit of the camera frame into the model input.
+        let letterbox = LetterboxTransform::compute(
+            frame.width() as usize,
+            frame.height() as usize,
+            self.in_w,
+            self.in_h,
+        );
+
+        let start = std::time::Instant::now();
+        let _span = info_span!("preprocess").entered();
+        if let Err(e) = block_in_place(|| {
+            self.processor.convert(
+                &src_image,
+                dst,
+                Some(ConvertOptions::new().crop(letterbox.crop())),
+            )
+        }) {
+            error!("Image conversion failed: {e:?}");
+            return None;
+        }
+        Some(FrameInfo {
+            stamp: frame.stamp(),
+            frame_id: frame.frame_id().to_owned(),
+            letterbox,
+            preprocess: start.elapsed(),
+        })
+    }
+}
+
+/// Runs each frame through preprocessing and inference on the main loop.
+struct Serial {
+    runtime: Box<dyn runtime::Runtime>,
+    pre: Preprocess,
+    dst: TensorDyn,
+    /// Whether `dst` aliases the runtime's input.
+    zero_copy: bool,
+}
+
+enum Step {
+    Frame(FrameInfo, StageTimes),
+    Skip,
+    Fail,
+}
+
+impl Serial {
+    fn step(&mut self) -> Step {
+        let Some(mut frame) = self.pre.frame(&mut self.dst) else {
+            return Step::Skip;
+        };
+        let staging_start = std::time::Instant::now();
+        if !self.zero_copy {
+            let _span = info_span!("load_input").entered();
+            if let Err(e) = populate_input_tensor(
+                self.runtime.as_mut(),
+                &self.dst,
+                self.pre.in_w,
+                self.pre.in_h,
+            ) {
+                error!("Could not populate input tensor: {e:?}");
+                return Step::Skip;
+            }
+        }
+        if let Err(e) = self.runtime.sync_input_for_device() {
+            error!("Failed to sync input for device: {e:?}");
+            return Step::Skip;
+        }
+        frame.preprocess += staging_start.elapsed();
+
+        let timing = {
+            let _span = info_span!("invoke").entered();
+            match self.runtime.invoke() {
+                Ok(t) => t,
+                Err(e) => {
+                    error!("Failed to run model: {e:?}");
+                    return Step::Fail;
+                }
+            }
+        };
+
+        let sync_outputs_start = std::time::Instant::now();
+        if let Err(e) = self.runtime.sync_outputs_for_cpu() {
+            error!("Failed to sync outputs for cpu: {e:?}");
+            return Step::Skip;
+        }
+        // input carries preprocessing as well as the runtime's input
+        // transfer; output carries the output sync and any staging copy.
+        let times = StageTimes {
+            input: frame.preprocess + timing.input_time,
+            model: timing.model_time,
+            output: timing.output_time + sync_outputs_start.elapsed(),
+        };
+        Step::Frame(frame, times)
+    }
+}
+
+/// Longest a single pipelined inference may run before the service exits.
+const INFER_STALL_LIMIT: Duration = Duration::from_secs(2);
+
+/// The next inferred frame, `Some(Err(t))` once the current inference has run
+/// for `t` beyond [`INFER_STALL_LIMIT`], or `None` once the pipeline stops.
+async fn recv_or_stall(
+    pipeline: &mut Pipeline<FrameInfo, Ara2Output>,
+) -> Option<Result<edgefirst_model::pipeline::Inferred<FrameInfo, Ara2Output>, Duration>> {
+    loop {
+        match tokio::time::timeout(Duration::from_millis(250), pipeline.recv()).await {
+            Ok(next) => return next.map(Ok),
+            Err(_) => {
+                if let Some(t) = pipeline.inference_time()
+                    && t > INFER_STALL_LIMIT
+                {
+                    return Some(Err(t));
+                }
+            }
+        }
+    }
+}
+
+/// Where model outputs come from.
+enum Mode {
+    Serial(Box<Serial>),
+    Pipelined(Pipeline<FrameInfo, Ara2Output>),
 }
 
 pub fn main() -> ExitCode {
@@ -306,7 +506,7 @@ async fn run() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-    } else if let Some(cfg) = &info.config {
+    } else if let Some(cfg) = info.config.as_ref().filter(|c| c.declares_outputs()) {
         decoder_builder = match cfg {
             edgefirst_model::runtime::EmbeddedConfig::Yaml(s) => {
                 decoder_builder.with_config_yaml_str(s.clone())
@@ -316,7 +516,7 @@ async fn run() -> ExitCode {
             }
         };
     } else {
-        warn!("No edgefirst config provided, guessing config based on model shape");
+        warn!("No edgefirst config with outputs provided, guessing config based on model shape");
 
         // The decoder was given the model input dimensions via
         // `with_input_dims`, so it normalises pixel-space box coordinates
@@ -353,11 +553,11 @@ async fn run() -> ExitCode {
 
     let model_type_ = decoder.model_type();
     let (has_box, has_seg, has_instance_seg) = {
-        use edgefirst_hal::decoder::configs::ModelType::*;
+        use edgefirst_decoder::configs::ModelType::*;
         match model_type_ {
             ModelPackSegDet { .. } | ModelPackSegDetSplit { .. } => (true, true, false),
             ModelPackDet { .. } | ModelPackDetSplit { .. } => (true, false, false),
-            ModelPackSeg { .. } => (false, true, false),
+            ModelPackSeg { .. } | Semantic => (false, true, false),
             YoloDet { .. }
             | YoloSplitDet { .. }
             | YoloEndToEndDet { .. }
@@ -455,18 +655,21 @@ async fn run() -> ExitCode {
         info!("Class filter active: {:?}", args.classes);
     }
 
-    let timeout = Duration::from_millis(100);
     let mut fps = edgefirst_model::fps::Fps::<90>::default();
 
     // ── ImageProcessor and destination image ─────────────────────────────
-    // Force the G2D backend. The HAL's threaded OpenGL backend drives its
-    // GL worker with `tokio::mpsc::blocking_send`, which panics when called
-    // from this service's tokio runtime. G2D is a synchronous i.MX 2D
-    // accelerator (with a CPU fallback) and has no async coupling, so it is
-    // safe to drive directly from the single-threaded inference loop.
-    let mut img_proc = match tokio::task::spawn_blocking(|| {
+    // A planar input written in place uses the OpenGL backend, any other input
+    // G2D. `ImageProcessor` calls on runtime threads run in `block_in_place`.
+    let input_fmt = runtime.input_pixel_format(0);
+    let is_planar = matches!(input_fmt, PixelFormat::PlanarRgb | PixelFormat::PlanarRgba);
+    let backend = if is_planar && runtime.supports_dmabuf() {
+        ComputeBackend::OpenGl
+    } else {
+        ComputeBackend::G2d
+    };
+    let img_proc = match tokio::task::spawn_blocking(move || {
         ImageProcessor::with_config(ImageProcessorConfig {
-            backend: ComputeBackend::G2d,
+            backend,
             ..Default::default()
         })
     })
@@ -479,18 +682,65 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    info!("ImageProcessor backend: {backend:?}");
 
-    let input_fmt = runtime.input_pixel_format(0);
-    let is_planar = matches!(input_fmt, PixelFormat::PlanarRgb | PixelFormat::PlanarRgba);
+    let pipelined = args.pipeline && runtime.supports_pipeline();
+    if args.pipeline && !pipelined {
+        warn!("PIPELINE needs a runtime with fd-backed tensors; running serially");
+    }
+    let mut pre = Preprocess {
+        processor: img_proc,
+        sub_camera,
+        recycle: RecycleWindow::new(),
+        skip_log: SkipLog::default(),
+        in_w,
+        in_h,
+    };
 
-    // Probe for a DMA-BUF zero-copy input. When available, the HAL writes
-    // preprocessed pixels straight into the delegate's input buffer; otherwise
-    // a CPU staging buffer is allocated and the input tensor is populated
-    // explicitly each frame.
-    let (mut preprocess_dst, dma_zero_copy): (TensorDyn, bool) =
-        match runtime.import_input_image(&img_proc, in_w, in_h) {
+    let mut mode = if pipelined {
+        let parts = match block_in_place(|| {
+            runtime.into_ara2_parts(
+                &pre.processor,
+                in_w,
+                in_h,
+                PIPELINE_INPUTS,
+                PIPELINE_OUTPUTS,
+            )
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                error!("Could not set up the inference pipeline: {e:?}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let prepare = move |input: &mut Ara2Input| {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                return Prepare::Stop;
+            }
+            match pre.frame(input.image()) {
+                Some(frame) => Prepare::Frame(frame),
+                None => Prepare::Skip,
+            }
+        };
+        match Pipeline::spawn(parts.engine, parts.inputs, parts.outputs, prepare) {
+            Ok(v) => {
+                info!("Pipelined inference: {in_w}x{in_h} {input_fmt:?}");
+                Mode::Pipelined(v)
+            }
+            Err(e) => {
+                error!("Could not start the inference pipeline: {e:?}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        // Probe for a DMA-BUF zero-copy input. When available, the HAL writes
+        // preprocessed pixels straight into the runtime's input buffer;
+        // otherwise a CPU staging buffer is allocated and the input tensor is
+        // populated explicitly each frame.
+        let imported = block_in_place(|| runtime.import_input_image(&pre.processor, in_w, in_h));
+        let (dst, zero_copy) = match imported {
             Some(Ok(t)) => {
-                info!("DMA-BUF zero-copy input enabled");
+                info!("DMA-BUF zero-copy input enabled: {in_w}x{in_h} {input_fmt:?}");
                 (t, true)
             }
             Some(Err(e)) => {
@@ -498,21 +748,23 @@ async fn run() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             None => {
-                // G2D / OpenGL emit packed pixels; planar-input models get an
-                // interleaved RGB staging buffer and are deinterleaved later.
+                // Planar-input models get an interleaved RGB staging buffer
+                // and are deinterleaved on the CPU.
                 let staging_fmt = if is_planar {
                     PixelFormat::Rgb
                 } else {
                     input_fmt
                 };
-                match img_proc.create_image(
-                    in_w,
-                    in_h,
-                    staging_fmt,
-                    DType::U8,
-                    None,
-                    CpuAccess::ReadWrite,
-                ) {
+                match block_in_place(|| {
+                    pre.processor.create_image(
+                        in_w,
+                        in_h,
+                        staging_fmt,
+                        DType::U8,
+                        None,
+                        CpuAccess::ReadWrite,
+                    )
+                }) {
                     Ok(v) => {
                         info!("CPU staging input: {in_w}x{in_h} {staging_fmt:?}");
                         (v, false)
@@ -524,108 +776,47 @@ async fn run() -> ExitCode {
                 }
             }
         };
+        Mode::Serial(Box::new(Serial {
+            runtime,
+            pre,
+            dst,
+            zero_copy,
+        }))
+    };
 
     let mut output_boxes = Vec::with_capacity(50);
     let mut output_masks = Vec::with_capacity(50);
     let mut output_tracks = Vec::with_capacity(50);
-    let mut recycle = RecycleWindow::new();
-    let mut skip_log = SkipLog::default();
     while !SHUTDOWN.load(Ordering::SeqCst) {
-        let Some(frame) = ({
-            let _span = info_span!("wait_for_camera_frame").entered();
-            wait_for_camera_frame(&sub_camera, timeout, &mut recycle)
-        }) else {
-            continue;
-        };
-        trace!("Received camera frame");
-
-        let stamp_ns = time_to_ns(frame.stamp());
-        let now_ns = realtime_ns();
-        if recycle.is_stale(stamp_ns, now_ns) {
-            if let Some(skipped) = skip_log.record(std::time::Instant::now()) {
-                warn!(
-                    "skipped {skipped} camera frame(s) older than {:.0} ms (newest {:.0} ms); their camera buffer may be overwritten",
-                    recycle.window_ns() as f64 * 1e-6,
-                    now_ns.saturating_sub(stamp_ns) as f64 * 1e-6
-                );
-            }
-            continue;
-        }
-
-        let src_image = match camera_frame_to_tensor_dyn(&img_proc, &frame) {
-            Ok(v) => v,
-            Err(e) => {
-                error!("Could not create source image: {e:?}");
-                continue;
-            }
-        };
-
-        // Aspect-preserving fit of the camera frame into the model input.
-        let letterbox = LetterboxTransform::compute(
-            frame.width() as usize,
-            frame.height() as usize,
-            in_w,
-            in_h,
-        );
-
-        let preprocess_start = std::time::Instant::now();
-
-        {
-            let _span = info_span!("preprocess").entered();
-            if let Err(e) = img_proc.convert(
-                &src_image,
-                &mut preprocess_dst,
-                Rotation::None,
-                Flip::None,
-                letterbox.crop(),
-            ) {
-                error!("Image conversion failed: {e:?}");
-                continue;
-            }
-        }
-
-        // CPU staging path: copy / deinterleave the preprocessed image into
-        // the runtime input tensor. The DMA-BUF path is already populated by
-        // the convert above.
-        if !dma_zero_copy {
-            let _span = info_span!("load_input").entered();
-            if let Err(e) = populate_input_tensor(runtime.as_mut(), &preprocess_dst, in_w, in_h) {
-                error!("Could not populate input tensor: {e:?}");
-                continue;
-            }
-        }
-
-        if let Err(e) = runtime.sync_input_for_device() {
-            error!("Failed to sync input for device: {e:?}");
-            continue;
-        }
-
-        let timing = {
-            let _span = info_span!("invoke").entered();
-            match runtime.invoke() {
-                Ok(t) => t,
-                Err(e) => {
-                    error!("Failed to run model: {e:?}");
+        let (frame, times, held) = match &mut mode {
+            Mode::Serial(serial) => match serial.step() {
+                Step::Frame(frame, times) => (frame, times, None),
+                Step::Skip => continue,
+                Step::Fail => return ExitCode::FAILURE,
+            },
+            Mode::Pipelined(pipeline) => match recv_or_stall(pipeline).await {
+                Some(Ok(inferred)) => {
+                    let times = StageTimes {
+                        input: inferred.frame.preprocess + inferred.timing.input_time,
+                        model: inferred.timing.model_time,
+                        output: inferred.timing.output_time,
+                    };
+                    (inferred.frame, times, Some(inferred.outputs))
+                }
+                None if SHUTDOWN.load(Ordering::SeqCst) => break,
+                None => {
+                    error!("Inference pipeline stopped");
                     return ExitCode::FAILURE;
                 }
-            }
+                Some(Err(stalled)) => {
+                    error!("Inference has not completed in {stalled:?}; exiting");
+                    return ExitCode::FAILURE;
+                }
+            },
         };
-
-        let sync_outputs_start = std::time::Instant::now();
-        if let Err(e) = runtime.sync_outputs_for_cpu() {
-            error!("Failed to sync outputs for cpu: {e:?}");
-            continue;
-        }
-        let sync_outputs_time = sync_outputs_start.elapsed();
-        // Fold preprocessing time into input_time (no separate preprocess
-        // field). The post-invoke sync_outputs_for_cpu now carries the
-        // DMA-BUF cache flush and (on copy fallbacks) the output staging
-        // work — add it to output_duration so the published telemetry
-        // covers everything between invoke and decode.
-        let preprocess_time = preprocess_start.elapsed();
-        let input_duration = (preprocess_time + timing.input_time).as_nanos();
-        let model_duration = timing.model_time.as_nanos();
-        let output_duration = (timing.output_time + sync_outputs_time).as_nanos();
+        let input_duration = times.input.as_nanos();
+        let model_duration = times.model.as_nanos();
+        let output_duration = times.output.as_nanos();
 
         let decode_start = std::time::Instant::now();
         output_boxes.clear();
@@ -633,13 +824,18 @@ async fn run() -> ExitCode {
         output_tracks.clear();
         let res = {
             let _span = info_span!("decode_outputs").entered();
-            decode_outputs(
-                runtime.as_ref(),
-                &decoder,
-                &mut output_boxes,
-                &mut output_masks,
-            )
+            let tensors: Vec<&TensorDyn> = match (&mode, &held) {
+                (Mode::Serial(serial), _) => (0..serial.runtime.output_count())
+                    .map(|i| serial.runtime.output_tensor(i))
+                    .collect(),
+                (Mode::Pipelined(_), Some(outputs)) => outputs.tensors().iter().collect(),
+                (Mode::Pipelined(_), None) => Vec::new(),
+            };
+            decode_tensors(&tensors, &decoder, &mut output_boxes, &mut output_masks)
         };
+        if let (Mode::Pipelined(pipeline), Some(outputs)) = (&mode, held) {
+            pipeline.recycle(outputs);
+        }
 
         if let Err(e) = res {
             error!("Failed to decode model outputs: {e:?}");
@@ -650,15 +846,15 @@ async fn run() -> ExitCode {
         // the camera frame. Boxes and instance-mask regions are unlettered;
         // a full-canvas semantic mask is cropped to the content region.
         for b in output_boxes.iter_mut() {
-            letterbox.unletter_box(&mut b.bbox);
+            frame.letterbox.unletter_box(&mut b.bbox);
         }
         if has_instance_seg {
             for m in output_masks.iter_mut() {
-                letterbox.unletter_instance_mask(m);
+                frame.letterbox.unletter_instance_mask(m);
             }
         } else if has_seg {
             for m in output_masks.iter_mut() {
-                letterbox.crop_semantic_mask(m);
+                frame.letterbox.crop_semantic_mask(m);
             }
         }
 
@@ -666,7 +862,7 @@ async fn run() -> ExitCode {
             let _span = info_span!("tracker_update").entered();
             use edgefirst_model::TrackerBox;
             use edgefirst_tracker::Tracker;
-            let timestamp = time_to_ns(frame.stamp());
+            let timestamp = time_to_ns(frame.stamp);
             if let Some(step) = track_timeline.observe(timestamp) {
                 info!(
                     "Camera stamp stepped back by {:.3} s (clock step); resetting tracks",
@@ -675,7 +871,13 @@ async fn run() -> ExitCode {
                 tracker = tracker_builder.build();
             }
             let wrapped: Vec<_> = output_boxes.iter().map(|b| TrackerBox(*b)).collect();
-            let track_results = tracker.update(&wrapped, timestamp);
+            let track_results = match tracker.update(&wrapped, timestamp) {
+                Ok(v) => v,
+                Err(e) => {
+                    error!("Tracker update failed: {e:?}");
+                    continue;
+                }
+            };
 
             // Keep only detections that received a track assignment
             let keep: Vec<bool> = track_results.iter().map(|t| t.is_some()).collect();
@@ -744,8 +946,8 @@ async fn run() -> ExitCode {
 
         let _pub_span = info_span!("zenoh_publish").entered();
         if has_seg && let Some(mask_tx) = mask_tx.as_ref() {
-            let masks = build_segmentation_msg_(frame.stamp(), &output_masks);
-            if let Err(e) = mask_tx.send((frame.stamp(), masks)).await {
+            let masks = build_segmentation_msg_(frame.stamp, &output_masks);
+            if let Err(e) = mask_tx.send((frame.stamp, masks)).await {
                 error!("Cannot send to mask publishing thread {e:?}");
             }
         }
@@ -755,8 +957,8 @@ async fn run() -> ExitCode {
                 &output_boxes,
                 &output_tracks,
                 &info.labels,
-                frame.stamp(),
-                frame.frame_id(),
+                frame.stamp,
+                &frame.frame_id,
                 time_from_ns(input_duration),
                 time_from_ns(model_duration),
                 time_from_ns(decode_duration.as_nanos()),
@@ -765,7 +967,7 @@ async fn run() -> ExitCode {
             match publ_detect
                 .put(msg)
                 .encoding(enc)
-                .timestamp(zenoh_timestamp(&session, frame.stamp()))
+                .timestamp(zenoh_timestamp(&session, frame.stamp))
                 .await
             {
                 Ok(_) => trace!("Sent Detect message on {}", publ_detect.key_expr()),
@@ -784,7 +986,7 @@ async fn run() -> ExitCode {
                 &output_boxes,
                 &output_tracks,
                 &info.labels,
-                frame.stamp(),
+                frame.stamp,
                 (stream_width, stream_height),
                 &model_name,
                 args.labels,
@@ -793,7 +995,7 @@ async fn run() -> ExitCode {
             match publ_visual
                 .put(msg)
                 .encoding(enc)
-                .timestamp(zenoh_timestamp(&session, frame.stamp()))
+                .timestamp(zenoh_timestamp(&session, frame.stamp))
                 .await
             {
                 Ok(_) => trace!("Sent message on {}", publ_visual.key_expr()),
@@ -812,8 +1014,8 @@ async fn run() -> ExitCode {
             &output_tracks,
             &info.labels,
             &output_masks,
-            frame.stamp(),
-            frame.frame_id(),
+            frame.stamp,
+            &frame.frame_id,
             input_duration,
             model_duration,
             output_duration,
@@ -827,7 +1029,7 @@ async fn run() -> ExitCode {
         match publ_output
             .put(msg)
             .encoding(enc)
-            .timestamp(zenoh_timestamp(&session, frame.stamp()))
+            .timestamp(zenoh_timestamp(&session, frame.stamp))
             .await
         {
             Ok(_) => trace!("Sent Model message on {}", publ_output.key_expr()),
@@ -840,7 +1042,7 @@ async fn run() -> ExitCode {
             }
         }
 
-        if let Err(e) = model_info_msg.set_stamp(frame.stamp()) {
+        if let Err(e) = model_info_msg.set_stamp(frame.stamp) {
             error!("Failed to update ModelInfo stamp: {e:?}");
         }
         let msg = ZBytes::from(model_info_msg.as_cdr());
@@ -849,7 +1051,7 @@ async fn run() -> ExitCode {
         if let Err(e) = publ_model_info
             .put(msg)
             .encoding(enc)
-            .timestamp(zenoh_timestamp(&session, frame.stamp()))
+            .timestamp(zenoh_timestamp(&session, frame.stamp))
             .await
         {
             error!(

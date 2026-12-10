@@ -100,13 +100,14 @@ This crate (`edgefirst-model`) is the inference application. It depends on exter
 
 | Concern | Source |
 |---------|--------|
-| Image preprocessing (G2D) | `edgefirst_hal::image` (`ImageProcessor`) |
-| YOLO/ModelPack decoding + NMS | `edgefirst_hal::decoder` (`Decoder`, `DetectBox`) |
-| Object tracking (ByteTrack + Kalman) | `edgefirst_tracker` (`ByteTrack`, `TrackInfo`) |
+| Image preprocessing (G2D, OpenGL) | `edgefirst-image` (`ImageProcessor`) |
+| YOLO/ModelPack decoding + NMS | `edgefirst-decoder` (`Decoder`, `DetectBox`) |
+| Tensors, pixel formats, DMA-BUF import | `edgefirst-tensor` (`TensorDyn`, `PixelFormat`, `PlaneDescriptor`) |
+| Object tracking (ByteTrack + Kalman) | `edgefirst-tracker` (`ByteTrack`, `TrackInfo`) |
 | Message schemas (CDR) | `edgefirst-schemas` (`Detect`, `Box`, `Track`, etc.) |
 | TFLite inference | `edgefirst-tflite` (`Library`, `Model`, `Interpreter`, `Delegate`) |
-| Pixel format codes | `four-char-code` (`FourCharCode`) |
-| G2D FFI bindings | `g2d-sys` (transitive via edgefirst-hal) |
+| ARA-2 inference | `ara2` (`Session`, `Model`, `InputSet`, `OutputSet`) |
+| G2D FFI bindings | `g2d-sys` (transitive via edgefirst-image) |
 
 ### Source Files in This Crate
 
@@ -119,6 +120,13 @@ src/
   args.rs          CLI argument parsing (Clap)
   fps.rs           Rolling FPS average calculator
   masks.rs         Async mask publishing (legacy mask topic)
+  letterbox.rs     Aspect-preserving letterbox transform
+  recycle.rs       Camera buffer age limit for stale frames
+  pipeline.rs      Threaded preprocess/inference pipeline (PIPELINE)
+  runtime/
+    mod.rs         Runtime trait
+    tflite.rs      TFLite runtime
+    ara2.rs        ARA-2 runtime, DMA-BUF tensors, pipeline engine
 ```
 
 ---
@@ -715,11 +723,13 @@ main_loop (30 FPS, 33ms period)
 
 **Key Dependencies:**
 
-- [edgefirst-hal](https://crates.io/crates/edgefirst-hal) (0.9.0) -- Image processing, YOLO/ModelPack decoding, NMS
-- [edgefirst-tflite](https://crates.io/crates/edgefirst-tflite) (0.1.0) -- TFLite inference with DMA-BUF zero-copy and CameraAdaptor
-- [edgefirst-tracker](https://crates.io/crates/edgefirst-tracker) (0.9.0) -- ByteTrack multi-object tracking, Kalman filter
+- [edgefirst-image](https://crates.io/crates/edgefirst-image) (0.42) -- Image processing (G2D, OpenGL)
+- [edgefirst-decoder](https://crates.io/crates/edgefirst-decoder) (0.42) -- YOLO/ModelPack decoding, NMS
+- [edgefirst-tensor](https://crates.io/crates/edgefirst-tensor) (0.42) -- Tensors, pixel formats, DMA-BUF import
+- [edgefirst-tflite](https://crates.io/crates/edgefirst-tflite) (0.11) -- TFLite inference with DMA-BUF zero-copy and CameraAdaptor
+- [ara2](https://crates.io/crates/ara2) (0.27) -- Kinara ARA-2 NPU inference through the ARA-2 proxy
+- [edgefirst-tracker](https://crates.io/crates/edgefirst-tracker) (0.42) -- ByteTrack multi-object tracking, Kalman filter
 - [edgefirst-schemas](https://crates.io/crates/edgefirst-schemas) (1.5.5) -- CDR message schemas
-- [four-char-code](https://crates.io/crates/four-char-code) (2.3.0) -- FourCharCode pixel format type
 - [zenoh](https://zenoh.io/) (1.7.2) -- Pub/sub middleware
 - [tokio](https://tokio.rs/) -- Async runtime
 - [ndarray](https://docs.rs/ndarray/) -- N-dimensional array library

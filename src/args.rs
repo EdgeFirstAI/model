@@ -114,6 +114,19 @@ pub struct Args {
     )]
     pub track: bool,
 
+    /// Overlap preprocessing, inference and decoding of consecutive frames on
+    /// separate threads. Needs a runtime with fd-backed tensors (ARA-2);
+    /// other runtimes run serially.
+    #[arg(
+        long,
+        env = "PIPELINE",
+        default_value = "false",
+        default_missing_value = "true",
+        num_args(0..=1),
+        value_parser = parse_bool
+    )]
+    pub pipeline: bool,
+
     /// Seconds a tracked object can be missing before removal
     #[arg(long, env = "TRACK_EXTRA_LIFESPAN", default_value = "0.5")]
     pub track_extra_lifespan: f32,
@@ -335,6 +348,7 @@ mod tests {
         "MAX_BOXES",
         "LABEL_OFFSET",
         "TRACK",
+        "PIPELINE",
         "TRACK_EXTRA_LIFESPAN",
         "TRACK_SCORE",
         "TRACK_IOU",

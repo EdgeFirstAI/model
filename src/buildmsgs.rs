@@ -18,7 +18,7 @@ use tracing::instrument;
 use zenoh::bytes::{Encoding, ZBytes};
 
 use crate::{args::LabelSetting, model::ModelContext};
-use edgefirst_hal::tensor::DType;
+use edgefirst_tensor::DType;
 
 const WHITE: FoxgloveColor = FoxgloveColor {
     r: 1.0,
@@ -50,7 +50,7 @@ fn u128_to_foxglove_color(hexcode: u128) -> FoxgloveColor {
 }
 
 pub fn build_image_annotations_msg_and_encode_(
-    boxes: &[edgefirst_hal::decoder::DetectBox],
+    boxes: &[edgefirst_decoder::DetectBox],
     tracks: &[edgefirst_tracker::TrackInfo],
     labels: &[String],
     timestamp: Time,
@@ -199,15 +199,12 @@ pub fn build_segmentation_msg(
 #[instrument(skip_all)]
 pub fn build_segmentation_msg_(
     _in_time: Time,
-    output_masks: &[edgefirst_hal::decoder::Segmentation],
+    output_masks: &[edgefirst_decoder::Segmentation],
 ) -> Mask<Vec<u8>> {
     let (shape, mask) = if !output_masks.is_empty() {
         let output_mask = &output_masks[0];
         let shape = output_mask.segmentation.shape();
-        (
-            (shape[0], shape[1]),
-            output_mask.segmentation.flatten().to_vec(),
-        )
+        ((shape[0], shape[1]), crate::segmentation_bytes(output_mask))
     } else {
         ((0, 0), Vec::new())
     };
@@ -240,7 +237,7 @@ pub fn duration_from_ns<T: Into<u128>>(ts: T) -> Duration {
 }
 
 fn build_detect_box_views<'a>(
-    boxes: &[edgefirst_hal::decoder::DetectBox],
+    boxes: &[edgefirst_decoder::DetectBox],
     tracks: &[edgefirst_tracker::TrackInfo],
     labels: &[String],
     ts: Time,
@@ -293,7 +290,7 @@ fn build_detect_box_views<'a>(
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn build_detect_msg_and_encode_(
-    boxes: &[edgefirst_hal::decoder::DetectBox],
+    boxes: &[edgefirst_decoder::DetectBox],
     tracks: &[edgefirst_tracker::TrackInfo],
     labels: &[String],
     stamp: Time,
@@ -332,10 +329,10 @@ pub fn build_detect_msg_and_encode_(
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn build_model_output_msg(
-    boxes: &[edgefirst_hal::decoder::DetectBox],
+    boxes: &[edgefirst_decoder::DetectBox],
     tracks: &[edgefirst_tracker::TrackInfo],
     labels: &[String],
-    output_masks: &[edgefirst_hal::decoder::Segmentation],
+    output_masks: &[edgefirst_decoder::Segmentation],
     stamp: Time,
     frame_id: &str,
     input_duration: u128,
@@ -369,7 +366,7 @@ pub fn build_model_output_msg(
         }
         let n = boxes.len().min(output_masks.len());
         for seg in output_masks.iter().take(n) {
-            let data: Vec<u8> = seg.segmentation.iter().copied().collect();
+            let data: Vec<u8> = crate::segmentation_bytes(seg);
             mask_data.push(data);
         }
         for (seg, data) in output_masks.iter().take(n).zip(mask_data.iter()) {
@@ -386,7 +383,7 @@ pub fn build_model_output_msg(
     } else if has_seg && !output_masks.is_empty() {
         let seg = &output_masks[0];
         let shape = seg.segmentation.shape();
-        mask_data.push(seg.segmentation.iter().copied().collect());
+        mask_data.push(crate::segmentation_bytes(seg));
         mask_views.push(MaskView {
             height: shape[0] as u32,
             width: shape[1] as u32,
@@ -511,7 +508,7 @@ pub fn build_model_info_msg(
 mod tests {
     use super::*;
     use crate::args::LabelSetting;
-    use edgefirst_hal::decoder::{BoundingBox, DetectBox};
+    use edgefirst_decoder::{BoundingBox, DetectBox};
     use edgefirst_schemas::edgefirst_msgs::{CameraFrame, TensorFields, TensorPlaneView};
     use std::path::PathBuf;
 
@@ -617,17 +614,18 @@ mod tests {
         assert_eq!((created.sec, created.nanosec), (stamp.sec, stamp.nanosec));
     }
 
-    fn instance_crop(
-        height: usize,
-        width: usize,
-        fill: u8,
-    ) -> edgefirst_hal::decoder::Segmentation {
-        edgefirst_hal::decoder::Segmentation {
+    fn instance_crop(height: usize, width: usize, fill: u8) -> edgefirst_decoder::Segmentation {
+        edgefirst_decoder::Segmentation {
             xmin: 0.1,
             ymin: 0.2,
             xmax: 0.5,
             ymax: 0.6,
-            segmentation: ndarray::Array3::from_elem((height, width, 1), fill),
+            segmentation: edgefirst_tensor::Tensor::from_slice(
+                &vec![fill; height * width],
+                &[height, width, 1],
+            )
+            .expect("mask tensor")
+            .into(),
         }
     }
 

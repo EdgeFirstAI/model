@@ -18,12 +18,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use edgefirst_hal::decoder::DecoderBuilder;
-use edgefirst_hal::tensor::{DType, PixelFormat, TensorMapTrait, TensorTrait};
+use edgefirst_decoder::DecoderBuilder;
 use edgefirst_model::{
     model::{ModelContext, decode_outputs, guess_model_config},
     runtime,
 };
+use edgefirst_tensor::{DType, PixelFormat, TensorMapTrait, TensorTrait};
 use image::{GenericImageView, RgbImage};
 
 // ── Colour palette for drawing masks / boxes ────────────────────────────────
@@ -194,7 +194,7 @@ fn main() -> ExitCode {
 
     let model_type = decoder.model_type();
     let has_instance_seg = {
-        use edgefirst_hal::decoder::configs::ModelType::*;
+        use edgefirst_decoder::configs::ModelType::*;
         matches!(
             model_type,
             YoloSegDet { .. }
@@ -300,7 +300,7 @@ fn main() -> ExitCode {
     // ── 8. Print mask diagnostics ───────────────────────────────────────
     for (i, seg) in output_masks.iter().enumerate() {
         let shape = seg.segmentation.shape();
-        let data = seg.segmentation.as_slice().unwrap_or(&[]);
+        let data = edgefirst_model::segmentation_bytes(seg);
         let min = data.iter().copied().min().unwrap_or(0);
         let max = data.iter().copied().max().unwrap_or(0);
         let sum: u64 = data.iter().map(|&v| v as u64).sum();
@@ -333,6 +333,8 @@ fn main() -> ExitCode {
             let mask_shape = seg.segmentation.shape();
             let mask_h = mask_shape[0];
             let mask_w = mask_shape[1];
+            let mask_c = mask_shape[2];
+            let data = edgefirst_model::segmentation_bytes(seg);
 
             // Bounding box in pixel coords (boxes are normalised [0,1])
             let bx0 = (b.bbox.xmin * cw as f32) as u32;
@@ -344,7 +346,7 @@ fn main() -> ExitCode {
 
             for my in 0..mask_h {
                 for mx in 0..mask_w {
-                    let val = seg.segmentation[[my, mx, 0]];
+                    let val = data[(my * mask_w + mx) * mask_c];
                     if val >= 128 {
                         // Map mask pixel to canvas pixel
                         let px = bx0 + (mx as u32 * box_w) / mask_w as u32;

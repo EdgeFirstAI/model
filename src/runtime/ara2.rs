@@ -6,17 +6,21 @@
 //! Provides [`Ara2Runtime`] which implements the [`Runtime`](super::Runtime) trait
 //! for Kinara ARA-2 neural processing unit inference via the ara2 proxy service.
 //!
-//! ARA-2 expects planar `CHW` input and the HAL `ImageProcessor` only emits
-//! packed/interleaved pixels, so this runtime always uses the CPU staging path
-//! (`supports_dmabuf` returns `false`): the main loop deinterleaves the
-//! preprocessed RGB image into the ARA-2 input tensor. ARA-2 tensors are still
-//! DMA-backed internally for the proxy transfer — that is unaffected.
+//! When the proxy session can pass file descriptors the model tensors are
+//! DMA-BUF: the `ImageProcessor` writes the planar input in place and the
+//! decoder reads the outputs in place. Otherwise the tensors are heap memory,
+//! the main loop stages the input on the CPU, and the outputs are copied into
+//! owned tensors after each inference.
 
+use std::os::fd::AsFd;
+use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
-use edgefirst_hal::decoder::Quantization;
-use edgefirst_hal::tensor::{
-    DType, PixelFormat, Tensor, TensorDyn, TensorMapTrait, TensorMemory, TensorTrait,
+use edgefirst_decoder::Quantization;
+use edgefirst_image::ImageProcessor;
+use edgefirst_tensor::{
+    DType, PixelFormat, PlaneDescriptor, Tensor, TensorDyn, TensorMapTrait, TensorMemory,
+    TensorTrait,
 };
 use log::{info, warn};
 
@@ -24,6 +28,11 @@ use super::{
     InferenceTiming, ModelFormat, ModelInfo, Runtime, extract_metadata, fill_output_bytes,
 };
 use crate::model::{ModelError, ModelErrorKind};
+use crate::pipeline::Engine;
+
+fn ara2_error(context: &str, e: ara2::Error) -> ModelError {
+    ModelError::new(ModelErrorKind::Other, format!("{context}: {e}"))
+}
 
 /// Map bytes-per-element and signedness to a HAL [`DType`].
 fn bpp_to_dtype(bpp: usize, is_signed: bool) -> DType {
@@ -61,10 +70,13 @@ pub struct Ara2Runtime {
     // Pixel format for the preprocessing pipeline (planar for ARA-2).
     input_format: PixelFormat,
 
-    // Owned, correctly-typed output tensors fed to the HAL decoder.
-    // `sync_outputs_for_cpu` copies the proxy's typed bytes into them
-    // per frame.
+    // Typed output tensors fed to the HAL decoder: views of the model's
+    // output buffers when `fd_backed`, otherwise owned copies filled by
+    // `sync_outputs_for_cpu`.
     output_tensors: Vec<TensorDyn>,
+
+    // Model tensors are DMA-BUF or shared memory rather than heap.
+    fd_backed: bool,
 
     // Model metadata
     info: ModelInfo,
@@ -77,8 +89,8 @@ impl Ara2Runtime {
     /// # Arguments
     ///
     /// * `model_path` - Path to the `.dvm` model file.
-    /// * `delegate_path` - Path to the ARA-2 proxy UNIX socket. Pass an empty
-    ///   string to use the default socket (`/var/run/ara2.sock`).
+    /// * `delegate_path` - Path to the ARA-2 proxy UNIX socket. Any other
+    ///   value connects to the discovered proxy.
     ///
     /// # Errors
     ///
@@ -89,19 +101,7 @@ impl Ara2Runtime {
         let model_data = std::fs::read(model_path)?;
 
         // 2. Connect to ARA-2 proxy
-        let socket_path = if delegate_path.is_empty() {
-            ara2::DEFAULT_SOCKET
-        } else {
-            delegate_path
-        };
-
-        let session = ara2::Session::create_via_unix_socket(socket_path).map_err(|e| {
-            ModelError::new(
-                ModelErrorKind::Other,
-                format!("Failed to connect to ARA-2 proxy at {socket_path}: {e}"),
-            )
-        })?;
-        info!("Connected to ARA-2 proxy at {socket_path}");
+        let session = connect_session(delegate_path)?;
 
         // 3. List endpoints and load model on the first one
         let endpoints = session.list_endpoints().map_err(|e| {
@@ -125,20 +125,35 @@ impl Ara2Runtime {
             )
         })?;
 
-        // Prefer DMA-backed tensors for the fastest proxy transfer; fall back
-        // to heap allocation if DMA memory is unavailable.
-        match model.allocate_tensors(Some(TensorMemory::Dma)) {
-            Ok(()) => info!("ARA-2 tensors allocated with DMA memory"),
+        let memory = if session.supports_fd_passing() {
+            TensorMemory::DmaBuf
+        } else {
+            TensorMemory::Mem
+        };
+        match model.allocate_tensors(Some(memory)) {
+            Ok(()) => info!("ARA-2 tensors allocated with {memory:?} memory"),
+            Err(e) if memory != TensorMemory::Mem => {
+                warn!("ARA-2 {memory:?} allocation failed ({e}), falling back to heap");
+                model
+                    .allocate_tensors(Some(TensorMemory::Mem))
+                    .map_err(|e| {
+                        ModelError::new(
+                            ModelErrorKind::Other,
+                            format!("Failed to allocate ARA-2 tensors: {e}"),
+                        )
+                    })?;
+            }
             Err(e) => {
-                warn!("ARA-2 DMA allocation failed ({e}), falling back to heap");
-                model.allocate_tensors(None).map_err(|e| {
-                    ModelError::new(
-                        ModelErrorKind::Other,
-                        format!("Failed to allocate ARA-2 tensors: {e}"),
-                    )
-                })?;
+                return Err(ModelError::new(
+                    ModelErrorKind::Other,
+                    format!("Failed to allocate ARA-2 tensors: {e}"),
+                ));
             }
         }
+        let fd_backed = matches!(
+            model.input_tensor(0).memory(),
+            TensorMemory::DmaBuf | TensorMemory::Shm
+        );
         info!("Loaded model on ARA-2 endpoint");
 
         // 4. Cache input tensor metadata
@@ -208,32 +223,38 @@ impl Ara2Runtime {
             output_shapes.push(shape);
         }
 
-        // 6. Pre-allocate owned output tensors. `sync_outputs_for_cpu`
-        // copies the proxy's typed bytes into them per frame — same
-        // pattern as the profiler. (True zero-copy aliasing would need
-        // either dedicated per-output fds from the proxy or a HAL
-        // `Tensor::from_fd_with_offset`; tracked as a follow-up.) Attach
-        // quantization on integer outputs so per-scale decoders that read
-        // it off the TensorDyn work correctly.
+        // 6. Typed output tensors for the decoder. Integer outputs carry their
+        //    quantization for the per-scale decoders that read it.
         let mut output_tensors = Vec::with_capacity(output_shapes.len());
         for (i, (shape, &dtype)) in output_shapes.iter().zip(output_dtypes.iter()).enumerate() {
-            let mut t =
-                TensorDyn::new(shape, dtype, Some(TensorMemory::Mem), None).map_err(|e| {
-                    ModelError::new(
-                        ModelErrorKind::Tensor,
-                        format!("Failed to allocate output tensor {i}: {e}"),
-                    )
-                })?;
+            let tensor = if fd_backed {
+                model
+                    .output_tensor(i)
+                    .clone_fd()
+                    .and_then(|fd| TensorDyn::from_fd(fd, shape, dtype, None))
+            } else {
+                TensorDyn::new(shape, dtype, Some(TensorMemory::Mem), None)
+            };
+            let mut t = tensor.map_err(|e| {
+                ModelError::new(
+                    ModelErrorKind::Tensor,
+                    format!("Failed to create output tensor {i}: {e}"),
+                )
+            })?;
             if let Some(q) = output_quants[i].as_ref()
                 && !matches!(dtype, DType::F16 | DType::F32 | DType::F64)
             {
-                let _ = t.set_quantization(edgefirst_hal::tensor::Quantization::per_tensor(
+                let _ = t.set_quantization(edgefirst_tensor::Quantization::per_tensor(
                     q.scale,
                     q.zero_point,
                 ));
             }
             output_tensors.push(t);
         }
+        info!(
+            "ARA-2 {} tensors: input written and outputs read in place",
+            if fd_backed { "fd-backed" } else { "heap" }
+        );
 
         // 7. ARA-2 always wants planar RGB input; the int8/uint8 distinction is
         //    carried by `input_dtype`, not the pixel format.
@@ -273,9 +294,219 @@ impl Ara2Runtime {
             output_quants,
             input_format,
             output_tensors,
+            fd_backed,
             info,
         })
     }
+}
+
+impl Ara2Runtime {
+    /// Typed views of `set`'s output buffers in model output order, carrying
+    /// the quantization of integer outputs.
+    fn output_views(&self, set: &ara2::OutputSet) -> Result<Vec<TensorDyn>, ModelError> {
+        (0..self.output_shapes.len())
+            .map(|i| {
+                let mut t = set
+                    .output_tensor(i)
+                    .clone_fd()
+                    .and_then(|fd| {
+                        TensorDyn::from_fd(fd, &self.output_shapes[i], self.output_dtypes[i], None)
+                    })
+                    .map_err(|e| {
+                        ModelError::new(
+                            ModelErrorKind::Tensor,
+                            format!("Failed to view output {i}: {e}"),
+                        )
+                    })?;
+                if let Some(q) = self.output_quants[i].as_ref()
+                    && !matches!(self.output_dtypes[i], DType::F16 | DType::F32 | DType::F64)
+                {
+                    let _ = t.set_quantization(edgefirst_tensor::Quantization::per_tensor(
+                        q.scale,
+                        q.zero_point,
+                    ));
+                }
+                Ok(t)
+            })
+            .collect()
+    }
+
+    /// Split the runtime into an [`Ara2Engine`] and pools of `inputs` input
+    /// and `outputs` output sets for [`crate::pipeline::Pipeline`].
+    ///
+    /// Each input set is imported as a `width`x`height` planar image the
+    /// `processor` renders into, and each output set is viewed as the typed
+    /// tensors the decoder reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the model tensors are not fd-backed, or if a set
+    /// cannot be allocated or imported.
+    pub fn into_parts(
+        mut self,
+        processor: &ImageProcessor,
+        width: usize,
+        height: usize,
+        inputs: usize,
+        outputs: usize,
+    ) -> Result<Ara2Parts, ModelError> {
+        if !self.fd_backed {
+            return Err(ModelError::new(
+                ModelErrorKind::Other,
+                "pipelined ARA-2 inference needs fd-backed tensors".to_string(),
+            ));
+        }
+        let memory = Some(self.model.input_tensor(0).memory());
+        let dtype = self.input_dtypes[0];
+        let inputs = (0..inputs)
+            .map(|_| {
+                let set = self
+                    .model
+                    .allocate_input_set(memory)
+                    .map_err(|e| ara2_error("Failed to allocate ARA-2 input set", e))?;
+                let image = set
+                    .input_tensor(0)
+                    .clone_fd()
+                    .and_then(|fd| PlaneDescriptor::new(fd.as_fd()))
+                    .map_err(ModelError::from)
+                    .and_then(|plane| {
+                        processor
+                            .import_image(
+                                plane,
+                                None,
+                                width,
+                                height,
+                                self.input_format,
+                                dtype,
+                                None,
+                            )
+                            .map_err(ModelError::from)
+                    })?;
+                Ok(Ara2Input { set, image })
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        let outputs = (0..outputs)
+            .map(|_| {
+                let set = self
+                    .model
+                    .allocate_output_set(memory)
+                    .map_err(|e| ara2_error("Failed to allocate ARA-2 output set", e))?;
+                let tensors = self.output_views(&set)?;
+                Ok(Ara2Output { set, tensors })
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        info!(
+            "ARA-2 pipeline: {} input and {} output {memory:?} sets",
+            inputs.len(),
+            outputs.len()
+        );
+        Ok(Ara2Parts {
+            engine: Ara2Engine {
+                model: self.model,
+                _session: self._session,
+                _endpoint: self._endpoint,
+            },
+            inputs,
+            outputs,
+        })
+    }
+}
+
+/// An [`Ara2Engine`] with the buffers it cycles, from [`Ara2Runtime::into_parts`].
+pub struct Ara2Parts {
+    pub engine: Ara2Engine,
+    pub inputs: Vec<Ara2Input>,
+    pub outputs: Vec<Ara2Output>,
+}
+
+/// Runs inferences on a loaded model, each from an [`Ara2Input`] into an
+/// [`Ara2Output`].
+pub struct Ara2Engine {
+    model: ara2::Model,
+    _session: ara2::Session,
+    _endpoint: ara2::Endpoint,
+}
+
+/// An input set and the planar image that aliases it.
+pub struct Ara2Input {
+    set: ara2::InputSet,
+    image: TensorDyn,
+}
+
+impl Ara2Input {
+    /// The image to render the preprocessed frame into.
+    pub fn image(&mut self) -> &mut TensorDyn {
+        &mut self.image
+    }
+}
+
+/// An output set and the typed tensors that alias it, in model output order.
+pub struct Ara2Output {
+    set: ara2::OutputSet,
+    tensors: Vec<TensorDyn>,
+}
+
+impl Ara2Output {
+    /// The output tensors to decode.
+    pub fn tensors(&self) -> &[TensorDyn] {
+        &self.tensors
+    }
+}
+
+impl Engine for Ara2Engine {
+    type Input = Ara2Input;
+    type Output = Ara2Output;
+
+    fn infer(
+        &mut self,
+        input: &Ara2Input,
+        output: &Ara2Output,
+    ) -> Result<InferenceTiming, ModelError> {
+        let stats = self
+            .model
+            .submit_with_io_set(&input.set, &output.set)
+            .and_then(|request| request.wait(ara2::DEFAULT_TIMEOUT_MS))
+            .map_err(|e| ara2_error("ARA-2 inference failed", e))?;
+        Ok(InferenceTiming {
+            input_time: stats.timing.input_time,
+            model_time: stats.timing.run_time,
+            output_time: stats.timing.output_time,
+        })
+    }
+}
+
+/// Connect to the ARA-2 proxy.
+///
+/// `delegate_path` names the proxy's UNIX socket. Any other value, including
+/// an empty string or a TFLite delegate library, connects to the proxy that
+/// [`ara2::Session::connect`] discovers.
+fn connect_session(delegate_path: &str) -> Result<ara2::Session, ModelError> {
+    let is_socket = !delegate_path.is_empty()
+        && std::fs::metadata(delegate_path).is_ok_and(|m| m.file_type().is_socket());
+    let (session, endpoint) = if is_socket {
+        (
+            ara2::Session::create_via_unix_socket(delegate_path),
+            delegate_path.to_string(),
+        )
+    } else {
+        (
+            ara2::Session::connect(),
+            ara2::proxy_endpoint()
+                .map(|e| format!("{e:?}"))
+                .unwrap_or_else(|_| "a discovered proxy".to_string()),
+        )
+    };
+    let session = session.map_err(|e| {
+        ModelError::new(
+            ModelErrorKind::Other,
+            format!("Failed to connect to ARA-2 proxy at {endpoint}: {e}"),
+        )
+    })?;
+    info!(
+        "Connected to ARA-2 proxy at {endpoint} (fd passing: {})",
+        session.supports_fd_passing()
+    );
+    Ok(session)
 }
 
 impl Runtime for Ara2Runtime {
@@ -291,22 +522,65 @@ impl Runtime for Ara2Runtime {
         // with TfLiteRuntime, where the DMA-BUF cache flush must precede the
         // CPU read.
         Ok(InferenceTiming {
-            input_time: timing.input_time,
-            model_time: timing.run_time,
-            output_time: timing.output_time,
+            input_time: timing.timing.input_time,
+            model_time: timing.timing.run_time,
+            output_time: timing.timing.output_time,
         })
     }
 
     fn sync_outputs_for_cpu(&mut self) -> Result<(), ModelError> {
-        // The ARA-2 proxy returns coherent output buffers after
-        // `model.run()`; no explicit sync is needed. Stage the typed bytes
-        // into the decoder-ready TensorDyns so the trait contract holds —
-        // outputs are safe to read after this call.
+        if self.fd_backed {
+            return Ok(());
+        }
         for i in 0..self.output_tensors.len() {
             let map = self.model.output_tensor(i).map()?;
             fill_output_bytes(&mut self.output_tensors[i], map.as_slice())?;
         }
         Ok(())
+    }
+
+    fn supports_dmabuf(&self) -> bool {
+        self.fd_backed
+    }
+
+    fn supports_pipeline(&self) -> bool {
+        self.fd_backed
+    }
+
+    fn into_ara2_parts(
+        self: Box<Self>,
+        processor: &ImageProcessor,
+        width: usize,
+        height: usize,
+        inputs: usize,
+        outputs: usize,
+    ) -> Result<Ara2Parts, ModelError> {
+        (*self).into_parts(processor, width, height, inputs, outputs)
+    }
+
+    fn import_input_image(
+        &mut self,
+        processor: &ImageProcessor,
+        width: usize,
+        height: usize,
+    ) -> Option<Result<TensorDyn, ModelError>> {
+        if !self.fd_backed {
+            return None;
+        }
+        let dtype = self.input_dtypes[0];
+        let format = self.input_format;
+        let result = self
+            .model
+            .input_tensor(0)
+            .clone_fd()
+            .and_then(|fd| PlaneDescriptor::new(fd.as_fd()))
+            .map_err(ModelError::from)
+            .and_then(|plane| {
+                processor
+                    .import_image(plane, None, width, height, format, dtype, None)
+                    .map_err(ModelError::from)
+            });
+        Some(result)
     }
 
     fn input_count(&self) -> usize {

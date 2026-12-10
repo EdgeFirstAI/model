@@ -13,8 +13,9 @@
 //! [`LetterboxTransform::crop`]) and to map decoded boxes/masks back to
 //! camera-frame coordinates afterwards.
 
-use edgefirst_hal::decoder::{BoundingBox, Segmentation};
-use edgefirst_hal::image::Crop;
+use edgefirst_decoder::{BoundingBox, Segmentation};
+use edgefirst_image::Crop;
+use edgefirst_tensor::{TensorMapTrait, TensorTrait};
 use ndarray::s;
 
 /// Padding fill colour for the letterbox bars (RGBA). Matches the neutral grey
@@ -131,7 +132,7 @@ impl LetterboxTransform {
             return;
         }
         let shape = seg.segmentation.shape();
-        let (mask_h, mask_w) = (shape[0], shape[1]);
+        let (mask_h, mask_w, channels) = (shape[0], shape[1], shape[2]);
         if mask_h == 0 || mask_w == 0 {
             return;
         }
@@ -147,7 +148,15 @@ impl LetterboxTransform {
         let x1 = x1.min(mask_w);
         let y1 = y1.min(mask_h);
 
-        seg.segmentation = seg.segmentation.slice(s![y0..y1, x0..x1, ..]).to_owned();
+        let Some(cropped) = seg.segmentation.as_u8().and_then(|t| {
+            let map = t.map().ok()?;
+            let view =
+                ndarray::ArrayView3::from_shape((mask_h, mask_w, channels), map.as_slice()).ok()?;
+            edgefirst_tensor::Tensor::from_arrayview3(view.slice(s![y0..y1, x0..x1, ..])).ok()
+        }) else {
+            return;
+        };
+        seg.segmentation = cropped.into();
         seg.xmin = 0.0;
         seg.ymin = 0.0;
         seg.xmax = 1.0;
@@ -166,16 +175,13 @@ mod tests {
         let crop = padded.crop();
         assert!(matches!(
             crop.fit,
-            edgefirst_hal::image::Fit::Letterbox { pad: PAD_COLOR }
+            edgefirst_image::Fit::Letterbox { pad: PAD_COLOR }
         ));
 
         let square = LetterboxTransform::compute(640, 640, 640, 640);
         assert!(!square.is_padded());
         let crop = square.crop();
-        assert!(matches!(
-            crop.fit,
-            edgefirst_hal::image::Fit::Letterbox { .. }
-        ));
+        assert!(matches!(crop.fit, edgefirst_image::Fit::Letterbox { .. }));
     }
 
     #[test]
@@ -216,6 +222,48 @@ mod tests {
         lb.unletter_box(&mut b);
         assert!(b.ymin.abs() < 1e-3, "ymin={}", b.ymin);
         assert!((b.ymax - 1.0).abs() < 1e-3, "ymax={}", b.ymax);
+    }
+
+    fn row_mask(h: usize, w: usize, c: usize) -> Segmentation {
+        let rows = ndarray::Array3::from_shape_fn((h, w, c), |(y, _, _)| y as u8);
+        Segmentation {
+            xmin: 0.1,
+            ymin: 0.2,
+            xmax: 0.9,
+            ymax: 0.8,
+            segmentation: edgefirst_tensor::Tensor::from_arrayview3(rows.view())
+                .unwrap()
+                .into(),
+        }
+    }
+
+    #[test]
+    fn semantic_mask_is_cropped_to_content() {
+        // Content rows 140..500 of 640 are mask rows 35..125 of 160.
+        let lb = LetterboxTransform::compute(1280, 720, 640, 640);
+        let mut seg = row_mask(160, 160, 2);
+        lb.crop_semantic_mask(&mut seg);
+        assert_eq!(seg.segmentation.shape(), &[90, 160, 2]);
+        let mask = seg.segmentation.as_u8().unwrap();
+        let map = mask.map().unwrap();
+        assert_eq!(map.as_slice()[0], 35);
+        assert_eq!(*map.as_slice().last().unwrap(), 124);
+        assert_eq!(
+            (seg.xmin, seg.ymin, seg.xmax, seg.ymax),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn semantic_mask_without_padding_is_unchanged() {
+        let lb = LetterboxTransform::compute(640, 640, 640, 640);
+        let mut seg = row_mask(160, 160, 2);
+        lb.crop_semantic_mask(&mut seg);
+        assert_eq!(seg.segmentation.shape(), &[160, 160, 2]);
+        assert_eq!(
+            (seg.xmin, seg.ymin, seg.xmax, seg.ymax),
+            (0.1, 0.2, 0.9, 0.8)
+        );
     }
 
     #[test]

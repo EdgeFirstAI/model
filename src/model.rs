@@ -3,15 +3,15 @@
 
 use std::{error::Error, fmt, os::fd::BorrowedFd};
 
-use edgefirst_hal::decoder::{
+use edgefirst_decoder::{
     ConfigOutput, ConfigOutputs,
     configs::{
         Boxes, DecoderType, Detection, DimName, Mask, MaskCoefficients, Protos, Scores,
         Segmentation,
     },
 };
-use edgefirst_hal::image::ImageProcessor;
-use edgefirst_hal::tensor::{DType, PixelFormat, PlaneDescriptor, TensorDyn};
+use edgefirst_image::ImageProcessor;
+use edgefirst_tensor::{DType, PixelFormat, PlaneDescriptor, TensorDyn};
 use tracing::instrument;
 
 use crate::ResolvedCameraFrame;
@@ -73,8 +73,8 @@ impl From<Box<dyn Error>> for ModelError {
     }
 }
 
-impl From<edgefirst_hal::tensor::Error> for ModelError {
-    fn from(value: edgefirst_hal::tensor::Error) -> Self {
+impl From<edgefirst_tensor::Error> for ModelError {
+    fn from(value: edgefirst_tensor::Error) -> Self {
         ModelError {
             kind: ModelErrorKind::Tensor,
             source: Box::from(value),
@@ -82,8 +82,8 @@ impl From<edgefirst_hal::tensor::Error> for ModelError {
     }
 }
 
-impl From<edgefirst_hal::image::Error> for ModelError {
-    fn from(value: edgefirst_hal::image::Error) -> Self {
+impl From<edgefirst_image::Error> for ModelError {
+    fn from(value: edgefirst_image::Error) -> Self {
         ModelError {
             kind: ModelErrorKind::Image,
             source: Box::from(value),
@@ -91,8 +91,8 @@ impl From<edgefirst_hal::image::Error> for ModelError {
     }
 }
 
-impl From<edgefirst_hal::decoder::DecoderError> for ModelError {
-    fn from(value: edgefirst_hal::decoder::DecoderError) -> Self {
+impl From<edgefirst_decoder::DecoderError> for ModelError {
+    fn from(value: edgefirst_decoder::DecoderError) -> Self {
         ModelError {
             kind: ModelErrorKind::Decoding,
             source: Box::from(value),
@@ -227,13 +227,27 @@ pub fn camera_frame_to_tensor_dyn(
 #[instrument(skip_all)]
 pub fn decode_outputs(
     runtime: &dyn crate::runtime::Runtime,
-    decoder: &edgefirst_hal::decoder::Decoder,
-    output_boxes: &mut Vec<edgefirst_hal::decoder::DetectBox>,
-    output_masks: &mut Vec<edgefirst_hal::decoder::Segmentation>,
+    decoder: &edgefirst_decoder::Decoder,
+    output_boxes: &mut Vec<edgefirst_decoder::DetectBox>,
+    output_masks: &mut Vec<edgefirst_decoder::Segmentation>,
 ) -> Result<(), ModelError> {
     let n = runtime.output_count();
     let tensors: Vec<&TensorDyn> = (0..n).map(|i| runtime.output_tensor(i)).collect();
-    decoder.decode(&tensors, output_boxes, output_masks)?;
+    decode_tensors(&tensors, decoder, output_boxes, output_masks)
+}
+
+/// Decode model output `tensors`, in model output order, into boxes and masks.
+///
+/// # Errors
+///
+/// Returns an error if the decoder rejects the tensors.
+pub fn decode_tensors(
+    tensors: &[&TensorDyn],
+    decoder: &edgefirst_decoder::Decoder,
+    output_boxes: &mut Vec<edgefirst_decoder::DetectBox>,
+    output_masks: &mut Vec<edgefirst_decoder::Segmentation>,
+) -> Result<(), ModelError> {
+    decoder.decode(tensors, output_boxes, output_masks)?;
     log::trace!("Decoded boxes: {:?}", output_boxes);
     Ok(())
 }
@@ -372,16 +386,14 @@ fn guess_modelpack_segmentation(
         ]);
     }
     if let Some(dshape) = dshape {
-        return Some(ConfigOutputs {
-            outputs: vec![ConfigOutput::Segmentation(Segmentation {
+        return Some(ConfigOutputs::new(vec![ConfigOutput::Segmentation(
+            Segmentation {
                 decoder: DecoderType::ModelPack,
                 quantization,
                 shape: shape.to_vec(),
                 dshape,
-            })],
-            nms: None,
-            decoder_version: None,
-        });
+            },
+        )]));
     }
     None
 }
@@ -417,18 +429,16 @@ fn guess_yolo_detection(
         return None;
     }
 
-    Some(ConfigOutputs {
-        outputs: vec![ConfigOutput::Detection(Detection {
+    Some(ConfigOutputs::new(vec![ConfigOutput::Detection(
+        Detection {
             anchors: None,
             decoder: DecoderType::Ultralytics,
             quantization,
             shape: shape.to_vec(),
             dshape,
-            normalized: None,
-        })],
-        nms: None,
-        decoder_version: None,
-    })
+            normalized: Some(false),
+        },
+    )]))
 }
 
 #[allow(clippy::needless_late_init)]
@@ -489,25 +499,21 @@ fn guess_modelpack_detection(
         return None;
     }
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Boxes(Boxes {
-                decoder: DecoderType::ModelPack,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-                normalized: None,
-            }),
-            ConfigOutput::Scores(Scores {
-                decoder: DecoderType::ModelPack,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Boxes(Boxes {
+            decoder: DecoderType::ModelPack,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+            normalized: None,
+        }),
+        ConfigOutput::Scores(Scores {
+            decoder: DecoderType::ModelPack,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+    ]))
 }
 
 fn guess_modelpack_segmentation_2(
@@ -566,24 +572,20 @@ fn guess_modelpack_segmentation_2(
         }
     }
     let dshape = (dshape_segmentation, dshape_mask);
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Segmentation(Segmentation {
-                decoder: DecoderType::ModelPack,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-            }),
-            ConfigOutput::Mask(Mask {
-                decoder: DecoderType::ModelPack,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Segmentation(Segmentation {
+            decoder: DecoderType::ModelPack,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+        }),
+        ConfigOutput::Mask(Mask {
+            decoder: DecoderType::ModelPack,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+    ]))
 }
 
 #[allow(clippy::needless_late_init)]
@@ -644,26 +646,22 @@ fn guess_yolo_segdet(
         return None;
     }
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Protos(Protos {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-            }),
-            ConfigOutput::Detection(Detection {
-                decoder: DecoderType::Ultralytics,
-                anchors: None,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-                normalized: None,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Protos(Protos {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+        }),
+        ConfigOutput::Detection(Detection {
+            decoder: DecoderType::Ultralytics,
+            anchors: None,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+            normalized: None,
+        }),
+    ]))
 }
 
 #[allow(clippy::needless_late_init)]
@@ -738,25 +736,21 @@ fn guess_yolo_split_det(
         return None;
     }
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Boxes(Boxes {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-                normalized: None,
-            }),
-            ConfigOutput::Scores(Scores {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Boxes(Boxes {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+            normalized: Some(false),
+        }),
+        ConfigOutput::Scores(Scores {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+    ]))
 }
 
 fn guess_modelpack_segdet_3(
@@ -844,31 +838,27 @@ fn guess_modelpack_segdet_3(
 
     let dshape = (dshape_boxes, dshape_scores, dshape_segmentation);
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Boxes(Boxes {
-                decoder: DecoderType::ModelPack,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-                normalized: None,
-            }),
-            ConfigOutput::Scores(Scores {
-                decoder: DecoderType::ModelPack,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-            ConfigOutput::Segmentation(Segmentation {
-                decoder: DecoderType::ModelPack,
-                quantization: quant2,
-                shape: shape2.to_vec(),
-                dshape: dshape.2,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Boxes(Boxes {
+            decoder: DecoderType::ModelPack,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+            normalized: None,
+        }),
+        ConfigOutput::Scores(Scores {
+            decoder: DecoderType::ModelPack,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+        ConfigOutput::Segmentation(Segmentation {
+            decoder: DecoderType::ModelPack,
+            quantization: quant2,
+            shape: shape2.to_vec(),
+            dshape: dshape.2,
+        }),
+    ]))
 }
 
 fn guess_modelpack_segdet_4(
@@ -978,37 +968,33 @@ fn guess_modelpack_segdet_4(
         dshape_mask,
     );
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Boxes(Boxes {
-                decoder: DecoderType::ModelPack,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-                normalized: None,
-            }),
-            ConfigOutput::Scores(Scores {
-                decoder: DecoderType::ModelPack,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-            ConfigOutput::Segmentation(Segmentation {
-                decoder: DecoderType::ModelPack,
-                quantization: quant2,
-                shape: shape2.to_vec(),
-                dshape: dshape.2,
-            }),
-            ConfigOutput::Mask(Mask {
-                decoder: DecoderType::ModelPack,
-                quantization: quant3,
-                shape: shape3.to_vec(),
-                dshape: dshape.3,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Boxes(Boxes {
+            decoder: DecoderType::ModelPack,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+            normalized: None,
+        }),
+        ConfigOutput::Scores(Scores {
+            decoder: DecoderType::ModelPack,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+        ConfigOutput::Segmentation(Segmentation {
+            decoder: DecoderType::ModelPack,
+            quantization: quant2,
+            shape: shape2.to_vec(),
+            dshape: dshape.2,
+        }),
+        ConfigOutput::Mask(Mask {
+            decoder: DecoderType::ModelPack,
+            quantization: quant3,
+            shape: shape3.to_vec(),
+            dshape: dshape.3,
+        }),
+    ]))
 }
 
 fn guess_yolo_split_segdet(
@@ -1126,37 +1112,33 @@ fn guess_yolo_split_segdet(
         dshape_scores,
     );
 
-    Some(ConfigOutputs {
-        outputs: vec![
-            ConfigOutput::Boxes(Boxes {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant0,
-                shape: shape0.to_vec(),
-                dshape: dshape.0,
-                normalized: None,
-            }),
-            ConfigOutput::Protos(Protos {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant1,
-                shape: shape1.to_vec(),
-                dshape: dshape.1,
-            }),
-            ConfigOutput::MaskCoefficients(MaskCoefficients {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant2,
-                shape: shape2.to_vec(),
-                dshape: dshape.2,
-            }),
-            ConfigOutput::Scores(Scores {
-                decoder: DecoderType::Ultralytics,
-                quantization: quant3,
-                shape: shape3.to_vec(),
-                dshape: dshape.3,
-            }),
-        ],
-        nms: None,
-        decoder_version: None,
-    })
+    Some(ConfigOutputs::new(vec![
+        ConfigOutput::Boxes(Boxes {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant0,
+            shape: shape0.to_vec(),
+            dshape: dshape.0,
+            normalized: Some(false),
+        }),
+        ConfigOutput::Protos(Protos {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant1,
+            shape: shape1.to_vec(),
+            dshape: dshape.1,
+        }),
+        ConfigOutput::MaskCoefficients(MaskCoefficients {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant2,
+            shape: shape2.to_vec(),
+            dshape: dshape.2,
+        }),
+        ConfigOutput::Scores(Scores {
+            decoder: DecoderType::Ultralytics,
+            quantization: quant3,
+            shape: shape3.to_vec(),
+            dshape: dshape.3,
+        }),
+    ]))
 }
 
 fn get_count_in_iter<T: PartialEq>(iter: impl Iterator<Item = T>, val: T) -> usize {
@@ -1201,6 +1183,113 @@ mod tests {
             guess_model_config(&shapes, &quants).is_some(),
             "80×80 proto + detection should guess a config"
         );
+    }
+
+    fn kinds(cfg: &ConfigOutputs) -> Vec<&'static str> {
+        cfg.outputs
+            .iter()
+            .map(|o| match o {
+                ConfigOutput::Boxes(_) => "boxes",
+                ConfigOutput::Scores(_) => "scores",
+                ConfigOutput::Protos(_) => "protos",
+                ConfigOutput::MaskCoefficients(_) => "mask_coefs",
+                ConfigOutput::Segmentation(_) => "segmentation",
+                ConfigOutput::Mask(_) => "mask",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn guess_modelpack_segmentation_accepts_nhwc_and_nchw() {
+        let none = None;
+        for (shape, classes) in [(vec![1, 160, 160, 3], 3), (vec![1, 3, 160, 160], 3)] {
+            let cfg = guess_modelpack_segmentation([&shape], [&none]).expect("segmentation");
+            assert_eq!(kinds(&cfg), ["segmentation"]);
+            let ConfigOutput::Segmentation(seg) = &cfg.outputs[0] else {
+                unreachable!()
+            };
+            assert!(seg.dshape.contains(&(DimName::NumClasses, classes)));
+        }
+        assert!(guess_modelpack_segmentation([&[1, 64, 64, 3]], [&none]).is_none());
+    }
+
+    #[test]
+    fn guess_modelpack_detection_pairs_boxes_and_scores() {
+        let quant = Some((0.5, 3));
+        let none = None;
+        let boxes = vec![1, 8400, 1, 4];
+        let scores = vec![1, 8400, 80];
+        for (shapes, quants) in [
+            (vec![boxes.clone(), scores.clone()], vec![quant, none]),
+            (vec![scores.clone(), boxes.clone()], vec![none, quant]),
+        ] {
+            let cfg = guess_model_config(&shapes, &quants).expect("modelpack detection");
+            assert_eq!(kinds(&cfg), ["boxes", "scores"]);
+            let ConfigOutput::Boxes(b) = &cfg.outputs[0] else {
+                unreachable!()
+            };
+            assert_eq!(b.decoder, DecoderType::ModelPack);
+            assert!(b.quantization.is_some());
+            assert_eq!(b.shape, boxes);
+        }
+    }
+
+    #[test]
+    fn guess_yolo_split_detection() {
+        let shapes = vec![vec![1, 4, 8400], vec![1, 80, 8400]];
+        let cfg = guess_model_config(&shapes, &[None, None]).expect("split detection");
+        assert_eq!(kinds(&cfg), ["boxes", "scores"]);
+        let ConfigOutput::Boxes(b) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(b.decoder, DecoderType::Ultralytics);
+        assert_eq!(b.normalized, Some(false));
+    }
+
+    #[test]
+    fn guess_modelpack_segmentation_with_mask() {
+        let none = None;
+        let seg = vec![1, 160, 160, 3];
+        let mask = vec![1, 160, 160];
+        let cfg =
+            guess_modelpack_segmentation_2([&seg, &mask], [&none, &none]).expect("seg + mask");
+        assert_eq!(kinds(&cfg), ["segmentation", "mask"]);
+    }
+
+    #[test]
+    fn guess_modelpack_segdet_with_four_outputs() {
+        let none = None;
+        let boxes = vec![1, 8400, 1, 1, 4];
+        let scores = vec![1, 8400, 80];
+        let seg = vec![1, 160, 160, 81];
+        let mask = vec![1, 160, 160];
+        let cfg =
+            guess_modelpack_segdet_4([&scores, &seg, &boxes, &mask], [&none, &none, &none, &none])
+                .expect("segdet with four outputs");
+        assert_eq!(kinds(&cfg), ["boxes", "scores", "segmentation", "mask"]);
+    }
+
+    #[test]
+    fn guess_yolo_split_segmentation_in_any_output_order() {
+        let protos = vec![1, 32, 160, 160];
+        let coefs = vec![1, 32, 8400];
+        let scores = vec![1, 80, 8400];
+        let boxes = vec![1, 4, 8400];
+        let shapes = vec![protos.clone(), coefs, scores, boxes.clone()];
+        let quants = vec![Some((0.02, 0)), Some((0.01, 0)), None, Some((1.0, 0))];
+        let cfg = guess_model_config(&shapes, &quants).expect("split segmentation");
+        assert_eq!(kinds(&cfg), ["boxes", "protos", "mask_coefs", "scores"]);
+        let ConfigOutput::Boxes(b) = &cfg.outputs[0] else {
+            unreachable!()
+        };
+        assert_eq!(b.shape, boxes);
+        assert_eq!(b.normalized, Some(false));
+        let ConfigOutput::Protos(p) = &cfg.outputs[1] else {
+            unreachable!()
+        };
+        assert_eq!(p.shape, protos);
+        assert!(p.dshape.contains(&(DimName::NumProtos, 32)));
     }
 
     #[test]

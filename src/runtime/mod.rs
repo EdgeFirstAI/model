@@ -13,9 +13,9 @@
 pub mod ara2;
 pub mod tflite;
 
-use edgefirst_hal::decoder::Quantization;
-use edgefirst_hal::image::ImageProcessor;
-use edgefirst_hal::tensor::{DType, PixelFormat, Tensor, TensorDyn, TensorMapTrait, TensorTrait};
+use edgefirst_decoder::Quantization;
+use edgefirst_image::ImageProcessor;
+use edgefirst_tensor::{DType, PixelFormat, Tensor, TensorDyn, TensorMapTrait, TensorTrait};
 use std::path::Path;
 use std::time::Duration;
 
@@ -41,6 +41,25 @@ pub enum EmbeddedConfig {
     Yaml(String),
     /// JSON configuration text.
     Json(String),
+}
+
+impl EmbeddedConfig {
+    /// Whether the config lists the model's output tensors.
+    pub fn declares_outputs(&self) -> bool {
+        match self {
+            EmbeddedConfig::Json(text) => serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .and_then(|v| {
+                    v.get("outputs")
+                        .and_then(|o| o.as_array())
+                        .map(|o| !o.is_empty())
+                })
+                .unwrap_or(false),
+            EmbeddedConfig::Yaml(text) => text
+                .lines()
+                .any(|line| line.trim_end().starts_with("outputs:")),
+        }
+    }
 }
 
 /// True when the embedded decoder schema describes YOLO instance-mask tensors.
@@ -168,6 +187,33 @@ pub trait Runtime {
     /// and before reading [`Runtime::output_tensor`]. No-op by default.
     fn sync_outputs_for_cpu(&mut self) -> Result<(), ModelError> {
         Ok(())
+    }
+
+    /// Whether [`Runtime::into_ara2_parts`] can split this runtime for
+    /// pipelined inference.
+    fn supports_pipeline(&self) -> bool {
+        false
+    }
+
+    /// Split the runtime for pipelined inference; see
+    /// [`ara2::Ara2Runtime::into_parts`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when [`Runtime::supports_pipeline`] is false or the
+    /// split fails.
+    fn into_ara2_parts(
+        self: Box<Self>,
+        _processor: &ImageProcessor,
+        _width: usize,
+        _height: usize,
+        _inputs: usize,
+        _outputs: usize,
+    ) -> Result<ara2::Ara2Parts, ModelError> {
+        Err(ModelError::new(
+            crate::model::ModelErrorKind::Other,
+            "runtime does not support pipelined inference".to_string(),
+        ))
     }
 }
 
@@ -299,6 +345,24 @@ pub fn create_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_without_outputs_does_not_declare_outputs() {
+        let json = EmbeddedConfig::Json(r#"{"model":{"model_task":"segment"}}"#.into());
+        assert!(!json.declares_outputs());
+        let empty = EmbeddedConfig::Json(r#"{"outputs":[]}"#.into());
+        assert!(!empty.declares_outputs());
+        let yaml = EmbeddedConfig::Yaml("model:\n  task: segment\n".into());
+        assert!(!yaml.declares_outputs());
+    }
+
+    #[test]
+    fn config_with_outputs_declares_outputs() {
+        let json = EmbeddedConfig::Json(r#"{"outputs":[{"type":"boxes"}]}"#.into());
+        assert!(json.declares_outputs());
+        let yaml = EmbeddedConfig::Yaml("outputs:\n  - type: boxes\n".into());
+        assert!(yaml.declares_outputs());
+    }
 
     #[test]
     fn json_protos_only_declares_instance_masks() {
