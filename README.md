@@ -661,6 +661,7 @@ model/
 │   ├── model.rs         # ModelContext, decode_outputs, model config guessing
 │   ├── buildmsgs.rs     # Zenoh message construction (CDR serialization)
 │   ├── masks.rs         # Segmentation mask publishing (legacy mask topic)
+│   ├── infer.rs         # One inference on a prepared frame, with stage timing
 │   ├── args.rs          # CLI argument parsing (Clap)
 │   └── fps.rs           # FPS monitoring
 ├── benches/             # Divan benchmarks

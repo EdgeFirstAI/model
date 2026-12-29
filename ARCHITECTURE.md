@@ -121,6 +121,7 @@ src/
   fps.rs           Rolling FPS average calculator
   masks.rs         Async mask publishing (legacy mask topic)
   letterbox.rs     Aspect-preserving letterbox transform
+  infer.rs         One inference on a prepared frame, with stage timing
   recycle.rs       Camera buffer age limit for stale frames
   pipeline.rs      Threaded preprocess/inference pipeline (PIPELINE)
   runtime/
