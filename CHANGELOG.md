@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a direct dependency on `edgefirst-tensor` for the shared tensor vocabulary (EDGEAI-2196).
 - Moved from `edgefirst-hal` 0.28 to the HAL 0.42 crates `edgefirst-image`, `edgefirst-decoder`, `edgefirst-tensor` and `edgefirst-tracker`, `ara2` 0.16 to 0.27, and `edgefirst-tflite` 0.7 to 0.11 (EDGEAI-3056).
 - ARA-2 model tensors are DMA-BUF when the proxy session can pass file descriptors: the planar model input is written in place by the OpenGL backend and the decoder reads the outputs in place. Otherwise tensors are heap memory, as before (EDGEAI-3056).
-- With a `.dvm` model, a `DELEGATE` that is empty or not a socket finds the ARA-2 proxy: `ARA2_SOCKET`, `/var/run/proxy.sock`, `/var/run/ara2.sock`, then a running proxy. Previously an empty value used the default socket only, and any other value had to be the socket.
+- With a `.dvm` model, a `DELEGATE` that is empty or not an existing socket connects to the first of `ARA2_SOCKET` if set, `/var/run/proxy.sock` or `/var/run/ara2.sock` if it exists, or a running proxy. Previously an empty value used the default socket only, and any other value had to be the socket.
 - `README.md`, `model.default` and `--help` describe running `.dvm` models on the Ara240.
 - Minimum supported Rust version declared as 1.94 (`rust-version`), as required by `edgefirst-tensor`; README and CONTRIBUTING updated from 1.90 (EDGEAI-2196).
 

@@ -41,10 +41,11 @@ EDGEFIRST_CONFIG=""
 #   i.MX 95 Neutron:   DELEGATE="/usr/lib/libneutron_delegate.so"
 #
 # With a .dvm model, the path to the ARA-2 proxy's UNIX socket. Leave empty to
-# find the proxy: ARA2_SOCKET if set, then /var/run/proxy.sock, then
-# /var/run/ara2.sock, then a running proxy process. A path that is not a
-# socket, such as a TFLite delegate, is ignored and the proxy is found the
-# same way.
+# use the first of: ARA2_SOCKET if set, /var/run/proxy.sock if it exists,
+# /var/run/ara2.sock if it exists, a running proxy process. Only that one is
+# tried, even if its proxy has stopped. A path that is not an existing socket,
+# such as a TFLite delegate, is ignored without a message and the proxy is
+# chosen the same way.
 DELEGATE=""
 
 # ---------------------------------------------------------------------------
@@ -92,7 +93,9 @@ SSD_MODEL="false"
 # Overlap preprocessing, inference and decoding of consecutive frames on
 # separate threads. Needs a .dvm model and a proxy connected through a UNIX
 # socket; otherwise the service logs a warning and runs one frame at a time.
-# The service exits with a failure when one inference runs longer than 2 s.
+# With true or false, the service exits with a failure when an inference fails,
+# and an inference times out after about 1 s. With true, it also exits when an
+# inference call has not returned after 2 s.
 PIPELINE="false"
 
 # ---------------------------------------------------------------------------

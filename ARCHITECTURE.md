@@ -536,7 +536,7 @@ Foxglove Studio visualization overlays, enabled with `--visualization` flag. Bou
 
 **Selection:** `create_runtime()` loads a `.dvm` model with `Ara2Runtime` and a `.tflite` model with `TfLiteRuntime`.
 
-**Connection:** The ARA-2 proxy, at the UNIX socket named by `--delegate`, or found by `ara2::Session::connect` when that is empty or not a socket.
+**Connection:** The ARA-2 proxy, at the UNIX socket named by `--delegate`, or found by `ara2::Session::connect` when that is empty or not an existing socket.
 
 **Tensors:** DMA-BUF over a UNIX socket, with the planar input rendered in place by the OpenGL backend and the outputs decoded in place. Heap memory otherwise, with CPU copies on both sides.
 

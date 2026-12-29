@@ -524,14 +524,16 @@ DELEGATE=""
 PIPELINE="false"
 ```
 
-**`DELEGATE`** names the proxy's UNIX socket when the model is a `.dvm` file. Leave it empty to find the proxy, which tries in order:
+**`DELEGATE`** names the proxy's UNIX socket when the model is a `.dvm` file. Leave it empty to use the first of these that applies:
 
-1. The `ARA2_SOCKET` environment variable: a socket path, `unix:/path` or `tcp:IPV4:PORT`
-2. `/var/run/proxy.sock`
-3. `/var/run/ara2.sock`
+1. The `ARA2_SOCKET` environment variable, if set: a socket path, `unix:/path` or `tcp:IPV4:PORT`
+2. `/var/run/proxy.sock`, if the file exists
+3. `/var/run/ara2.sock`, if the file exists
 4. A running proxy process, UNIX sockets before TCP
 
-A `DELEGATE` that is not a socket, such as a leftover `/usr/lib/libvx_delegate.so`, is ignored and the proxy is found the same way. If no proxy answers, or the model cannot be loaded, the service logs the error and exits with a failure. The model is loaded on the first endpoint the proxy lists.
+The service makes one connection attempt, to that proxy only. A socket file left behind by a stopped proxy is still chosen, and the entries after it are not tried.
+
+A `DELEGATE` that is not an existing socket, such as a leftover `/usr/lib/libvx_delegate.so` or a mistyped path, is ignored without a message and the proxy is chosen from the list above. If the connection fails, or the model cannot be loaded, the service logs the error and exits with a failure. The model is loaded on the first endpoint the proxy lists.
 
 **Model input and outputs** are DMA-BUF when the proxy is connected through a UNIX socket: the camera frame is rendered straight into the model input with OpenGL, and the decoder reads the outputs in place. Over TCP, or when the DMA-BUF allocation fails, the input is prepared and the outputs are copied on the CPU. The log says which is in use: `ARA-2 fd-backed tensors` or `ARA-2 heap tensors`.
 
@@ -540,11 +542,13 @@ A `DELEGATE` that is not a socket, such as a leftover `/usr/lib/libvx_delegate.s
 | `PIPELINE` | Behaviour |
 |------------|-----------|
 | `false` (default) | Each frame is prepared, inferred, decoded and published before the next one starts |
-| `true` | Preparation and inference run on their own threads, with two input and two output buffers, while the main loop decodes and publishes. Each frame is prepared just before the NPU is expected to need it. The service exits with a failure when one inference runs longer than 2 s |
+| `true` | Preparation and inference run on their own threads, with two input and two output buffers, while the main loop decodes and publishes. Each frame is prepared just before the NPU is expected to need it |
+
+In both modes the service exits with a failure when an inference fails, and an inference times out after about 1 s. With `PIPELINE` on, it also exits when an inference call has not returned after 2 s, for example when the proxy does not respond to the timeout.
 
 `PIPELINE` needs DMA-BUF tensors. With heap tensors or a `.tflite` model the service logs a warning and runs one frame at a time.
 
-**Labels and decoder settings** are read from the `labels.txt` and `edgefirst.json` (or `edgefirst.yaml`) files embedded in the `.dvm`. Score and overlap thresholds always come from `THRESHOLD` and `IOU`. `EDGEFIRST_CONFIG` overrides the embedded decoder settings.
+**Labels and decoder settings** are read from the `labels.txt` and `edgefirst.json` (or `edgefirst.yaml`) files embedded in the `.dvm`. The file does not set the thresholds: the decoder's score threshold is `THRESHOLD`, or `TRACK_SCORE` when `TRACK` is on, and its overlap threshold is `IOU`. `EDGEFIRST_CONFIG` overrides the embedded decoder settings.
 
 ### Model Metadata Configuration
 
@@ -707,9 +711,12 @@ edgefirst-model --model model.tflite
 # Check that a proxy socket exists
 ls -l /var/run/proxy.sock /var/run/ara2.sock
 
-# Name the socket when it is somewhere else
+# Name the socket when it is somewhere else, or when one of these is left over
+# from a stopped proxy
 edgefirst-model --model model.dvm --delegate /path/to/proxy.sock
 ```
+
+The error names the proxy that was tried. If it is not the one given with `--delegate`, that path is not an existing socket.
 
 **Problem: "No camera frames received"**
 
