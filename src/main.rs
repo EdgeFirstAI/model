@@ -715,11 +715,7 @@ async fn run() -> ExitCode {
             },
             Mode::Pipelined(pipeline) => match recv_or_stall(pipeline).await {
                 Some(Ok(inferred)) => {
-                    let times = StageTimes {
-                        input: inferred.frame.preprocess + inferred.timing.input_time,
-                        model: inferred.timing.model_time,
-                        output: inferred.timing.output_time,
-                    };
+                    let times = StageTimes::new(inferred.frame.preprocess, &inferred.timing);
                     (inferred.frame, times, Some(inferred.outputs))
                 }
                 None if SHUTDOWN.load(Ordering::SeqCst) => break,

@@ -9,7 +9,7 @@ use edgefirst_tensor::{DType, PixelFormat, TensorDyn, TensorMapTrait, TensorTrai
 use log::error;
 use tracing::info_span;
 
-use crate::runtime::Runtime;
+use crate::runtime::{InferenceTiming, Runtime};
 
 /// Per-frame timing reported in the output messages.
 #[derive(Debug)]
@@ -20,6 +20,18 @@ pub struct StageTimes {
     pub model: Duration,
     /// Transferring and syncing the outputs.
     pub output: Duration,
+}
+
+impl StageTimes {
+    /// Combine `prepared`, the time spent preparing the input before the
+    /// inference, with the runtime's `timing`.
+    pub fn new(prepared: Duration, timing: &InferenceTiming) -> Self {
+        Self {
+            input: prepared + timing.input_time,
+            model: timing.model_time,
+            output: timing.output_time,
+        }
+    }
 }
 
 /// Why a frame produced no result.
@@ -80,11 +92,9 @@ pub fn infer_frame(
         error!("Failed to sync outputs for cpu: {e:?}");
         return Err(StepError::Skip);
     }
-    Ok(StageTimes {
-        input: prepared + timing.input_time,
-        model: timing.model_time,
-        output: timing.output_time + sync_outputs_start.elapsed(),
-    })
+    let mut times = StageTimes::new(prepared, &timing);
+    times.output += sync_outputs_start.elapsed();
+    Ok(times)
 }
 
 /// Copy a preprocessed image into the runtime's CPU staging input tensor.
@@ -145,7 +155,7 @@ fn populate_input_tensor(
 mod tests {
     use super::*;
     use crate::model::{ModelError, ModelErrorKind};
-    use crate::runtime::{InferenceTiming, ModelInfo};
+    use crate::runtime::ModelInfo;
     use edgefirst_decoder::Quantization;
     use edgefirst_tensor::{Tensor, TensorMemory};
     use std::thread::sleep;
@@ -281,6 +291,19 @@ mod tests {
             .as_mut_slice()
             .copy_from_slice(&PIXELS);
         TensorDyn::U8(tensor)
+    }
+
+    #[test]
+    fn test_stage_times_add_only_the_input_transfer_to_the_preparation() {
+        let timing = InferenceTiming {
+            input_time: INPUT_TRANSFER,
+            model_time: INFERENCE,
+            output_time: OUTPUT_TRANSFER,
+        };
+        let times = StageTimes::new(PREPROCESS, &timing);
+        assert_eq!(times.input, PREPROCESS + INPUT_TRANSFER);
+        assert_eq!(times.model, INFERENCE);
+        assert_eq!(times.output, OUTPUT_TRANSFER);
     }
 
     #[test]
