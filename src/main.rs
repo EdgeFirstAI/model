@@ -232,61 +232,85 @@ struct Serial {
     zero_copy: bool,
 }
 
-enum Step {
-    Frame(FrameInfo, StageTimes),
+/// Why a frame produced no result.
+enum StepError {
+    /// Continue with the next frame.
     Skip,
+    /// Stop the service.
     Fail,
 }
 
 impl Serial {
-    fn step(&mut self) -> Step {
-        let Some(mut frame) = self.pre.frame(&mut self.dst) else {
-            return Step::Skip;
+    fn step(&mut self) -> Result<(FrameInfo, StageTimes), StepError> {
+        let Some(frame) = self.pre.frame(&mut self.dst) else {
+            return Err(StepError::Skip);
         };
-        let staging_start = std::time::Instant::now();
-        if !self.zero_copy {
-            let _span = info_span!("load_input").entered();
-            if let Err(e) = populate_input_tensor(
-                self.runtime.as_mut(),
-                &self.dst,
-                self.pre.in_w,
-                self.pre.in_h,
-            ) {
-                error!("Could not populate input tensor: {e:?}");
-                return Step::Skip;
-            }
-        }
-        if let Err(e) = self.runtime.sync_input_for_device() {
-            error!("Failed to sync input for device: {e:?}");
-            return Step::Skip;
-        }
-        frame.preprocess += staging_start.elapsed();
-
-        let timing = {
-            let _span = info_span!("invoke").entered();
-            match self.runtime.invoke() {
-                Ok(t) => t,
-                Err(e) => {
-                    error!("Failed to run model: {e:?}");
-                    return Step::Fail;
-                }
-            }
-        };
-
-        let sync_outputs_start = std::time::Instant::now();
-        if let Err(e) = self.runtime.sync_outputs_for_cpu() {
-            error!("Failed to sync outputs for cpu: {e:?}");
-            return Step::Skip;
-        }
-        // input carries preprocessing as well as the runtime's input
-        // transfer; output carries the output sync and any staging copy.
-        let times = StageTimes {
-            input: frame.preprocess + timing.input_time,
-            model: timing.model_time,
-            output: timing.output_time + sync_outputs_start.elapsed(),
-        };
-        Step::Frame(frame, times)
+        let staging = (!self.zero_copy).then_some(&self.dst);
+        let times = infer_frame(
+            self.runtime.as_mut(),
+            staging,
+            self.pre.in_w,
+            self.pre.in_h,
+            frame.preprocess,
+        )?;
+        Ok((frame, times))
     }
+}
+
+/// Load the prepared input, run one inference and sync its outputs.
+///
+/// `staging` is the image to copy into the runtime's input, or `None` when the
+/// input was written in place. `preprocess` is the time already spent preparing
+/// the frame. The returned `input` time is `preprocess` plus the input load and
+/// sync and the runtime's input transfer; `output` is the runtime's output
+/// transfer plus the output sync.
+///
+/// # Errors
+///
+/// Returns [`StepError::Skip`] when the input or outputs cannot be loaded or synced,
+/// and [`StepError::Fail`] when the inference fails.
+fn infer_frame(
+    runtime: &mut dyn runtime::Runtime,
+    staging: Option<&TensorDyn>,
+    in_w: usize,
+    in_h: usize,
+    preprocess: Duration,
+) -> Result<StageTimes, StepError> {
+    let load_start = std::time::Instant::now();
+    if let Some(staging) = staging {
+        let _span = info_span!("load_input").entered();
+        if let Err(e) = populate_input_tensor(runtime, staging, in_w, in_h) {
+            error!("Could not populate input tensor: {e:?}");
+            return Err(StepError::Skip);
+        }
+    }
+    if let Err(e) = runtime.sync_input_for_device() {
+        error!("Failed to sync input for device: {e:?}");
+        return Err(StepError::Skip);
+    }
+    let prepared = preprocess + load_start.elapsed();
+
+    let timing = {
+        let _span = info_span!("invoke").entered();
+        match runtime.invoke() {
+            Ok(t) => t,
+            Err(e) => {
+                error!("Failed to run model: {e:?}");
+                return Err(StepError::Fail);
+            }
+        }
+    };
+
+    let sync_outputs_start = std::time::Instant::now();
+    if let Err(e) = runtime.sync_outputs_for_cpu() {
+        error!("Failed to sync outputs for cpu: {e:?}");
+        return Err(StepError::Skip);
+    }
+    Ok(StageTimes {
+        input: prepared + timing.input_time,
+        model: timing.model_time,
+        output: timing.output_time + sync_outputs_start.elapsed(),
+    })
 }
 
 /// Longest a single pipelined inference may run before the service exits.
@@ -809,9 +833,9 @@ async fn run() -> ExitCode {
     while !SHUTDOWN.load(Ordering::SeqCst) {
         let (frame, times, held) = match &mut mode {
             Mode::Serial(serial) => match serial.step() {
-                Step::Frame(frame, times) => (frame, times, None),
-                Step::Skip => continue,
-                Step::Fail => return ExitCode::FAILURE,
+                Ok((frame, times)) => (frame, times, None),
+                Err(StepError::Skip) => continue,
+                Err(StepError::Fail) => return ExitCode::FAILURE,
             },
             Mode::Pipelined(pipeline) => match recv_or_stall(pipeline).await {
                 Some(Ok(inferred)) => {
@@ -1086,4 +1110,98 @@ async fn run() -> ExitCode {
 
     info!("Shutting down gracefully");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edgefirst_decoder::Quantization;
+    use edgefirst_model::{
+        model::ModelError,
+        runtime::{InferenceTiming, ModelInfo, Runtime},
+    };
+    use edgefirst_tensor::Tensor;
+    use std::thread::sleep;
+
+    const PREPROCESS: Duration = Duration::from_millis(5);
+    const INPUT_SYNC: Duration = Duration::from_millis(10);
+    const INPUT_TRANSFER: Duration = Duration::from_millis(3);
+    const INFERENCE: Duration = Duration::from_millis(500);
+    const OUTPUT_TRANSFER: Duration = Duration::from_millis(2);
+    const OUTPUT_SYNC: Duration = Duration::from_millis(10);
+
+    /// Sleeps in each call for as long as a device would take.
+    struct SleepingRuntime;
+
+    impl Runtime for SleepingRuntime {
+        fn invoke(&mut self) -> Result<InferenceTiming, ModelError> {
+            sleep(INFERENCE);
+            Ok(InferenceTiming {
+                input_time: INPUT_TRANSFER,
+                model_time: INFERENCE,
+                output_time: OUTPUT_TRANSFER,
+            })
+        }
+
+        fn sync_input_for_device(&mut self) -> Result<(), ModelError> {
+            sleep(INPUT_SYNC);
+            Ok(())
+        }
+
+        fn sync_outputs_for_cpu(&mut self) -> Result<(), ModelError> {
+            sleep(OUTPUT_SYNC);
+            Ok(())
+        }
+
+        fn input_count(&self) -> usize {
+            unimplemented!()
+        }
+        fn input_tensor(&mut self, _: usize) -> &mut Tensor<u8> {
+            unimplemented!()
+        }
+        fn input_shape(&self, _: usize) -> &[usize] {
+            unimplemented!()
+        }
+        fn input_quantization(&self, _: usize) -> Option<Quantization> {
+            unimplemented!()
+        }
+        fn input_dtype(&self, _: usize) -> DType {
+            unimplemented!()
+        }
+        fn input_pixel_format(&self, _: usize) -> PixelFormat {
+            unimplemented!()
+        }
+        fn output_count(&self) -> usize {
+            unimplemented!()
+        }
+        fn output_tensor(&self, _: usize) -> &TensorDyn {
+            unimplemented!()
+        }
+        fn output_dtype(&self, _: usize) -> DType {
+            unimplemented!()
+        }
+        fn output_shape(&self, _: usize) -> &[usize] {
+            unimplemented!()
+        }
+        fn output_quantization(&self, _: usize) -> Option<Quantization> {
+            unimplemented!()
+        }
+        fn metadata(&self) -> &ModelInfo {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn test_infer_frame_input_and_output_times_exclude_inference() {
+        let Ok(times) = infer_frame(&mut SleepingRuntime, None, 640, 640, PREPROCESS) else {
+            panic!("inference did not complete");
+        };
+        let input = PREPROCESS + INPUT_SYNC + INPUT_TRANSFER;
+        assert!(times.input >= input, "input {:?}", times.input);
+        assert!(times.input < INFERENCE, "input {:?}", times.input);
+        assert_eq!(times.model, INFERENCE);
+        let output = OUTPUT_TRANSFER + OUTPUT_SYNC;
+        assert!(times.output >= output, "output {:?}", times.output);
+        assert!(times.output < INFERENCE, "output {:?}", times.output);
+    }
 }
