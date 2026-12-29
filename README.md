@@ -453,7 +453,7 @@ edgefirst-model --help
 **Essential Options:**
 
 - `--model <PATH>` - Path to the model file, `.tflite` or `.dvm` (required)
-- `--delegate <PATH>` - With a `.tflite` model, path to the TFLite delegate .so (default: empty = CPU inference). With a `.dvm` model, path to the ARA-2 proxy socket (default: empty = find the proxy); see [Ara240 (ARA-2)](#ara240-ara-2)
+- `--delegate <PATH>` - With a `.tflite` model, path to the TFLite delegate .so, `xnnpack`, or `cpu` for CPU inference without a delegate (default: empty = the Neutron delegate for a model converted for it, else the VX delegate if installed, else XNNPACK on the CPU). With a `.dvm` model, path to the ARA-2 proxy socket (default: empty = find the proxy); see [Ara240 (ARA-2)](#ara240-ara-2)
 - `--threshold <FLOAT>` - Detection score threshold (default: `0.45`)
 - `--iou <FLOAT>` - NMS IoU threshold (default: `0.45`)
 - `--max-boxes <N>` - Maximum detections per frame (default: `100`)
@@ -623,7 +623,7 @@ edgefirst-model --tracy --model model.tflite
 
 - **NPU** - NXP i.MX8M Plus Neural Processing Unit via `libvx_delegate.so` (fastest)
 - **Neutron** - NXP i.MX95 NPU via `libneutron_delegate.so`
-- **CPU** (default) - Software fallback when no delegate is specified
+- **CPU** - Used when `DELEGATE` is `cpu`, `none` or `xnnpack`, or when it is empty, the model is not converted for Neutron and the VX delegate is not installed
 
 **Model Architecture Support:**
 
@@ -701,8 +701,8 @@ edgefirst-model --model /absolute/path/to/model.tflite
 # Check NPU delegate library
 ls -lh /usr/lib/libvx_delegate.so
 
-# Fallback to CPU (omit --delegate)
-edgefirst-model --model model.tflite
+# Run on the CPU
+edgefirst-model --model model.tflite --delegate cpu
 ```
 
 **Problem: "Failed to connect to ARA-2 proxy"**

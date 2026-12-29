@@ -83,8 +83,9 @@ pub struct Args {
     #[arg(long, env = "LABELS", default_value = "label", value_enum)]
     pub labels: LabelSetting,
 
-    /// Path to the TFLite delegate shared library (empty = CPU only). With a
-    /// .dvm model, path to the ARA-2 proxy socket (empty = find the proxy)
+    /// Path to the TFLite delegate shared library, xnnpack, or cpu (empty =
+    /// choose automatically). With a .dvm model, path to the ARA-2 proxy socket
+    /// (empty = find the proxy)
     #[arg(long, env = "DELEGATE", default_value = "")]
     pub delegate: String,
 

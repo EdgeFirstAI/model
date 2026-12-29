@@ -17,7 +17,7 @@
 # Path to the inference model file. This is required and the service will not
 # start without it. Place model files in a known location such as
 # /usr/share/edgefirst/models/. The file extension selects the runtime:
-#   .tflite - TensorFlow Lite, on the CPU or through DELEGATE
+#   .tflite - TensorFlow Lite, on the NPU or CPU as DELEGATE selects
 #   .dvm    - NXP Ara240 (ARA-2), through the ARA-2 proxy
 # Example for the Ara240, with DELEGATE left empty:
 #   MODEL="/usr/share/edgefirst/models/yolov8s-seg-int16.dvm"
@@ -35,7 +35,9 @@ EDGEFIRST_CONFIG=""
 # TFLite Delegate or ARA-2 Proxy Socket
 # ---------------------------------------------------------------------------
 # With a .tflite model, the path to a TFLite delegate shared library. Leave
-# empty for CPU-only inference.
+# empty to use the Neutron delegate for a model converted for it, else the VX
+# delegate if installed, else XNNPACK on the CPU. Set to "cpu" for CPU
+# inference without a delegate, or "xnnpack" for XNNPACK.
 # Examples:
 #   i.MX 8M Plus NPU: DELEGATE="/usr/lib/libvx_delegate.so"
 #   i.MX 95 Neutron:   DELEGATE="/usr/lib/libneutron_delegate.so"

@@ -293,7 +293,7 @@ The `edgefirst-tflite` crate provides:
 
 ### CLI Arguments (`args.rs`)
 
-**Purpose:** Clap-based argument parsing. Key arguments include model path, delegate path (TFLite delegate, empty = CPU; ARA-2 proxy socket for a `.dvm` model, empty = find the proxy), score threshold, IOU threshold, tracking parameters, class label filtering (`--classes`), topic configuration, Zenoh connection options, and Tracy profiler toggle. All topic fields support environment variable configuration via `env` attributes for systemd EnvironmentFile integration. Legacy topics (`detect_topic`, `mask_topic`) default to empty (disabled).
+**Purpose:** Clap-based argument parsing. Key arguments include model path, delegate path (TFLite delegate, empty = chosen automatically, `cpu` = none; ARA-2 proxy socket for a `.dvm` model, empty = find the proxy), score threshold, IOU threshold, tracking parameters, class label filtering (`--classes`), topic configuration, Zenoh connection options, and Tracy profiler toggle. All topic fields support environment variable configuration via `env` attributes for systemd EnvironmentFile integration. Legacy topics (`detect_topic`, `mask_topic`) default to empty (disabled).
 
 ---
 
@@ -526,7 +526,7 @@ Foxglove Studio visualization overlays, enabled with `--visualization` flag. Bou
 
 **Delegate:** `libvx_delegate.so` (TFLite external delegate)
 
-**Fallback:** If NPU delegate fails to load, TFLite falls back to CPU execution via built-in XNNPACK delegate (~10-50x slower depending on model).
+**Fallback:** With an empty `--delegate` and no VX delegate installed, TFLite runs on the CPU via the built-in XNNPACK delegate (~10-50x slower depending on model). A delegate that is present but fails to load is an error, and the service exits.
 
 **Quantization Support:** Int8, UInt8, Float32, Float16 -- all with full NPU acceleration.
 
