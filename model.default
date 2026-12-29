@@ -14,9 +14,13 @@
 # ---------------------------------------------------------------------------
 # Model Path
 # ---------------------------------------------------------------------------
-# Path to the inference model file (e.g., a .tflite model). This is required
-# and the service will not start without it. Place model files in a known
-# location such as /usr/share/edgefirst/models/.
+# Path to the inference model file. This is required and the service will not
+# start without it. Place model files in a known location such as
+# /usr/share/edgefirst/models/. The file extension selects the runtime:
+#   .tflite - TensorFlow Lite, on the CPU or through DELEGATE
+#   .dvm    - NXP Ara240 (ARA-2), through the ARA-2 proxy
+# Example for the Ara240, with DELEGATE left empty:
+#   MODEL="/usr/share/edgefirst/models/yolov8s-seg-int16.dvm"
 MODEL=""
 
 # ---------------------------------------------------------------------------
@@ -28,12 +32,19 @@ MODEL=""
 EDGEFIRST_CONFIG=""
 
 # ---------------------------------------------------------------------------
-# TFLite Delegate
+# TFLite Delegate or ARA-2 Proxy Socket
 # ---------------------------------------------------------------------------
-# Path to TFLite delegate shared library. Leave empty for CPU-only inference.
+# With a .tflite model, the path to a TFLite delegate shared library. Leave
+# empty for CPU-only inference.
 # Examples:
 #   i.MX 8M Plus NPU: DELEGATE="/usr/lib/libvx_delegate.so"
 #   i.MX 95 Neutron:   DELEGATE="/usr/lib/libneutron_delegate.so"
+#
+# With a .dvm model, the path to the ARA-2 proxy's UNIX socket. Leave empty to
+# find the proxy: ARA2_SOCKET if set, then /var/run/proxy.sock, then
+# /var/run/ara2.sock, then a running proxy process. A path that is not a
+# socket, such as a TFLite delegate, is ignored and the proxy is found the
+# same way.
 DELEGATE=""
 
 # ---------------------------------------------------------------------------
@@ -79,8 +90,9 @@ SSD_MODEL="false"
 # Pipelined Inference
 # ---------------------------------------------------------------------------
 # Overlap preprocessing, inference and decoding of consecutive frames on
-# separate threads. Needs a runtime with fd-backed tensors (ARA-2); other
-# runtimes run serially.
+# separate threads. Needs a .dvm model and a proxy connected through a UNIX
+# socket; otherwise the service logs a warning and runs one frame at a time.
+# The service exits with a failure when one inference runs longer than 2 s.
 PIPELINE="false"
 
 # ---------------------------------------------------------------------------
