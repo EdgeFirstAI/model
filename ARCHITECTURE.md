@@ -723,12 +723,12 @@ main_loop (30 FPS, 33ms period)
 
 **Key Dependencies:**
 
-- [edgefirst-image](https://crates.io/crates/edgefirst-image) (0.42) -- Image processing (G2D, OpenGL)
-- [edgefirst-decoder](https://crates.io/crates/edgefirst-decoder) (0.42) -- YOLO/ModelPack decoding, NMS
-- [edgefirst-tensor](https://crates.io/crates/edgefirst-tensor) (0.42) -- Tensors, pixel formats, DMA-BUF import
+- [edgefirst-image](https://crates.io/crates/edgefirst-image) (0.43) -- Image processing (G2D, OpenGL)
+- [edgefirst-decoder](https://crates.io/crates/edgefirst-decoder) (0.43) -- YOLO/ModelPack decoding, NMS
+- [edgefirst-tensor](https://crates.io/crates/edgefirst-tensor) (0.43) -- Tensors, pixel formats, DMA-BUF import
 - [edgefirst-tflite](https://crates.io/crates/edgefirst-tflite) (0.11) -- TFLite inference with DMA-BUF zero-copy and CameraAdaptor
-- [ara2](https://crates.io/crates/ara2) (0.27) -- Kinara ARA-2 NPU inference through the ARA-2 proxy
-- [edgefirst-tracker](https://crates.io/crates/edgefirst-tracker) (0.42) -- ByteTrack multi-object tracking, Kalman filter
+- [ara2](https://crates.io/crates/ara2) (0.28) -- Kinara ARA-2 NPU inference through the ARA-2 proxy
+- [edgefirst-tracker](https://crates.io/crates/edgefirst-tracker) (0.43) -- ByteTrack multi-object tracking, Kalman filter
 - [edgefirst-schemas](https://crates.io/crates/edgefirst-schemas) (1.5.5) -- CDR message schemas
 - [zenoh](https://zenoh.io/) (1.7.2) -- Pub/sub middleware
 - [tokio](https://tokio.rs/) -- Async runtime
