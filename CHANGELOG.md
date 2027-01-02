@@ -18,12 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CameraFrame` tensors whose `format` is a HAL wire name (`rgb8`, `rgba8`, `bgra8`, `mono8`, `YUYV`, `NV12`, ...) are now decoded. Format names are resolved through `edgefirst_tensor::PixelFormat::from_str_code`; V4L2 fourcc text (`RGB3`, `GREY`, `AB24`, ...) is still accepted (EDGEAI-2196).
 - The chroma plane of an NV12 `CameraFrame` is read from its published plane 1 when that is not directly after the luma rows: an aligned chroma offset, a separate chroma pitch, or a chroma plane in its own DMA-BUF (NV12M), whose fd is imported. Frames without a plane 1, as camera 2.x publishes NV12, keep the derived position (EDGEAI-2196).
 - When the decoder config is guessed from the output shapes, YOLO box outputs whose quantized range holds pixel coordinates are normalized by the model input size. Guessed configs previously left pixel-space boxes unscaled (EDGEAI-3056).
+- `input_time` in `model/output`, and `input_timestamp` in the legacy `model/boxes2d`, no longer include the inference and output sync time.
 
 ### Changed
 
 - Added a direct dependency on `edgefirst-tensor` for the shared tensor vocabulary (EDGEAI-2196).
 - Moved from `edgefirst-hal` 0.28 to the HAL 0.43 crates `edgefirst-image`, `edgefirst-decoder`, `edgefirst-tensor` and `edgefirst-tracker`, `ara2` 0.16 to 0.28, and `edgefirst-tflite` 0.7 to 0.11 (EDGEAI-3056).
 - ARA-2 model tensors are DMA-BUF when the proxy session can pass file descriptors: the planar model input is written in place by the OpenGL backend and the decoder reads the outputs in place. Otherwise tensors are heap memory, as before (EDGEAI-3056).
+- With a `.dvm` model, a `DELEGATE` that is empty or not an existing socket connects to the first of `ARA2_SOCKET` if set, `/var/run/proxy.sock` or `/var/run/ara2.sock` if it exists, or a running proxy. Previously an empty value used the default socket only, and any other value had to be the socket.
+- `README.md`, `model.default` and `--help` describe running `.dvm` models on the Ara240.
 - Minimum supported Rust version declared as 1.94 (`rust-version`), as required by `edgefirst-tensor`; README and CONTRIBUTING updated from 1.90 (EDGEAI-2196).
 - Updated dependencies. The built-in Tracy client is now 0.15.0 and needs the Tracy 0.15.0 profiler to connect.
 

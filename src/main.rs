@@ -14,6 +14,7 @@ use edgefirst_model::{
         build_model_info_msg, build_model_output_msg, build_segmentation_msg_, time_from_ns,
     },
     heart_beat,
+    infer::{StageTimes, StepError, infer_frame},
     letterbox::LetterboxTransform,
     masks::mask_thread,
     model::{
@@ -31,7 +32,7 @@ use edgefirst_model::{
 };
 use edgefirst_schemas::builtin_interfaces::Time;
 use edgefirst_schemas::sensor_msgs::CameraInfo;
-use edgefirst_tensor::{CpuAccess, DType, PixelFormat, TensorDyn, TensorMapTrait, TensorTrait};
+use edgefirst_tensor::{CpuAccess, DType, PixelFormat, TensorDyn};
 use log::{error, info, trace, warn};
 use std::{
     process::ExitCode,
@@ -73,60 +74,6 @@ fn install_signal_handlers() {
     }
 }
 
-/// Copy a preprocessed image into the runtime's CPU staging input tensor.
-///
-/// For planar-input models (ARA-2) the interleaved RGB is deinterleaved into
-/// `CHW` planes, applying the `u8 → i8` quantization XOR when the model input
-/// is signed. For packed-input models the pixels are copied verbatim. Only
-/// used when the runtime does not support DMA-BUF zero-copy input.
-fn populate_input_tensor(
-    runtime: &mut dyn runtime::Runtime,
-    staging: &TensorDyn,
-    in_w: usize,
-    in_h: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let src = staging.as_u8().ok_or("staging tensor is not u8-typed")?;
-    let src_map = src.map()?;
-    let pixels = src_map.as_slice();
-
-    let input_dtype = runtime.input_dtype(0);
-    let is_planar = matches!(
-        runtime.input_pixel_format(0),
-        PixelFormat::PlanarRgb | PixelFormat::PlanarRgba
-    );
-
-    let input = runtime.input_tensor(0);
-    let mut dst_map = input.map()?;
-    let dst = dst_map.as_mut_slice();
-
-    if is_planar {
-        // Deinterleave RGB → planar CHW; XOR 0x80 converts u8 → i8 for
-        // signed-quantized ARA-2 inputs.
-        let plane_size = in_w * in_h;
-        let xor_mask = if input_dtype == DType::I8 {
-            0x80u8
-        } else {
-            0x00u8
-        };
-        for i in 0..plane_size {
-            dst[i] = pixels[i * 3] ^ xor_mask;
-            dst[plane_size + i] = pixels[i * 3 + 1] ^ xor_mask;
-            dst[2 * plane_size + i] = pixels[i * 3 + 2] ^ xor_mask;
-        }
-    } else if pixels.len() != dst.len() {
-        return Err(format!(
-            "input tensor size mismatch: staging={} bytes, input_tensor={} bytes \
-             — check input_pixel_format vs staging buffer geometry",
-            pixels.len(),
-            dst.len()
-        )
-        .into());
-    } else {
-        dst.copy_from_slice(pixels);
-    }
-    Ok(())
-}
-
 /// Input sets the pre thread fills while the NPU reads another.
 const PIPELINE_INPUTS: usize = 2;
 /// Output sets the NPU writes while the main loop decodes another.
@@ -139,13 +86,6 @@ struct FrameInfo {
     letterbox: LetterboxTransform,
     /// Time from the start of `convert` until the input was ready.
     preprocess: Duration,
-}
-
-/// Per-frame timing reported in the output messages.
-struct StageTimes {
-    input: Duration,
-    model: Duration,
-    output: Duration,
 }
 
 /// Receives camera frames and renders them into model inputs.
@@ -232,60 +172,20 @@ struct Serial {
     zero_copy: bool,
 }
 
-enum Step {
-    Frame(FrameInfo, StageTimes),
-    Skip,
-    Fail,
-}
-
 impl Serial {
-    fn step(&mut self) -> Step {
-        let Some(mut frame) = self.pre.frame(&mut self.dst) else {
-            return Step::Skip;
+    fn step(&mut self) -> Result<(FrameInfo, StageTimes), StepError> {
+        let Some(frame) = self.pre.frame(&mut self.dst) else {
+            return Err(StepError::Skip);
         };
-        let staging_start = std::time::Instant::now();
-        if !self.zero_copy {
-            let _span = info_span!("load_input").entered();
-            if let Err(e) = populate_input_tensor(
-                self.runtime.as_mut(),
-                &self.dst,
-                self.pre.in_w,
-                self.pre.in_h,
-            ) {
-                error!("Could not populate input tensor: {e:?}");
-                return Step::Skip;
-            }
-        }
-        if let Err(e) = self.runtime.sync_input_for_device() {
-            error!("Failed to sync input for device: {e:?}");
-            return Step::Skip;
-        }
-        frame.preprocess += staging_start.elapsed();
-
-        let timing = {
-            let _span = info_span!("invoke").entered();
-            match self.runtime.invoke() {
-                Ok(t) => t,
-                Err(e) => {
-                    error!("Failed to run model: {e:?}");
-                    return Step::Fail;
-                }
-            }
-        };
-
-        let sync_outputs_start = std::time::Instant::now();
-        if let Err(e) = self.runtime.sync_outputs_for_cpu() {
-            error!("Failed to sync outputs for cpu: {e:?}");
-            return Step::Skip;
-        }
-        // input carries preprocessing as well as the runtime's input
-        // transfer; output carries the output sync and any staging copy.
-        let times = StageTimes {
-            input: frame.preprocess + timing.input_time,
-            model: timing.model_time,
-            output: timing.output_time + sync_outputs_start.elapsed(),
-        };
-        Step::Frame(frame, times)
+        let staging = (!self.zero_copy).then_some(&self.dst);
+        let times = infer_frame(
+            self.runtime.as_mut(),
+            staging,
+            self.pre.in_w,
+            self.pre.in_h,
+            frame.preprocess,
+        )?;
+        Ok((frame, times))
     }
 }
 
@@ -809,17 +709,13 @@ async fn run() -> ExitCode {
     while !SHUTDOWN.load(Ordering::SeqCst) {
         let (frame, times, held) = match &mut mode {
             Mode::Serial(serial) => match serial.step() {
-                Step::Frame(frame, times) => (frame, times, None),
-                Step::Skip => continue,
-                Step::Fail => return ExitCode::FAILURE,
+                Ok((frame, times)) => (frame, times, None),
+                Err(StepError::Skip) => continue,
+                Err(StepError::Fail) => return ExitCode::FAILURE,
             },
             Mode::Pipelined(pipeline) => match recv_or_stall(pipeline).await {
                 Some(Ok(inferred)) => {
-                    let times = StageTimes {
-                        input: inferred.frame.preprocess + inferred.timing.input_time,
-                        model: inferred.timing.model_time,
-                        output: inferred.timing.output_time,
-                    };
+                    let times = StageTimes::new(inferred.frame.preprocess, &inferred.timing);
                     (inferred.frame, times, Some(inferred.outputs))
                 }
                 None if SHUTDOWN.load(Ordering::SeqCst) => break,

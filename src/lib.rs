@@ -4,6 +4,7 @@
 pub mod args;
 pub mod buildmsgs;
 pub mod fps;
+pub mod infer;
 pub mod letterbox;
 pub mod masks;
 pub mod model;

@@ -121,6 +121,7 @@ src/
   fps.rs           Rolling FPS average calculator
   masks.rs         Async mask publishing (legacy mask topic)
   letterbox.rs     Aspect-preserving letterbox transform
+  infer.rs         One inference on a prepared frame, with stage timing
   recycle.rs       Camera buffer age limit for stale frames
   pipeline.rs      Threaded preprocess/inference pipeline (PIPELINE)
   runtime/
@@ -292,7 +293,7 @@ The `edgefirst-tflite` crate provides:
 
 ### CLI Arguments (`args.rs`)
 
-**Purpose:** Clap-based argument parsing. Key arguments include model path, delegate path (empty = CPU), score threshold, IOU threshold, tracking parameters, class label filtering (`--classes`), topic configuration, Zenoh connection options, and Tracy profiler toggle. All topic fields support environment variable configuration via `env` attributes for systemd EnvironmentFile integration. Legacy topics (`detect_topic`, `mask_topic`) default to empty (disabled).
+**Purpose:** Clap-based argument parsing. Key arguments include model path, delegate path (TFLite delegate, empty = chosen automatically, `cpu` = none; ARA-2 proxy socket for a `.dvm` model, empty = find the proxy), score threshold, IOU threshold, tracking parameters, class label filtering (`--classes`), topic configuration, Zenoh connection options, and Tracy profiler toggle. All topic fields support environment variable configuration via `env` attributes for systemd EnvironmentFile integration. Legacy topics (`detect_topic`, `mask_topic`) default to empty (disabled).
 
 ---
 
@@ -433,9 +434,9 @@ pub struct Track {
 // edgefirst_msgs/Model (from edgefirst-schemas)
 pub struct Model {
     pub header: Header,
-    pub input_time: Duration,     // Preprocessing + frame load duration
+    pub input_time: Duration,     // Preprocessing + input load duration, without inference
     pub model_time: Duration,     // NPU inference duration
-    pub output_time: Duration,    // Tensor readout duration (currently zero)
+    pub output_time: Duration,    // Output transfer, sync and copy duration
     pub decode_time: Duration,    // Post-processing (NMS, mask decode) duration
     pub boxes: Vec<Box>,          // Same Box type as Detect message
     pub masks: Vec<Mask>,         // Segmentation masks (empty if detection-only)
@@ -525,9 +526,21 @@ Foxglove Studio visualization overlays, enabled with `--visualization` flag. Bou
 
 **Delegate:** `libvx_delegate.so` (TFLite external delegate)
 
-**Fallback:** If NPU delegate fails to load, TFLite falls back to CPU execution via built-in XNNPACK delegate (~10-50x slower depending on model).
+**Fallback:** With an empty `--delegate` and no VX delegate installed, TFLite runs on the CPU via the built-in XNNPACK delegate (~10-50x slower depending on model). A delegate that is present but fails to load is an error, and the service exits.
 
 **Quantization Support:** Int8, UInt8, Float32, Float16 -- all with full NPU acceleration.
+
+---
+
+### NXP Ara240 (ARA-2)
+
+**Selection:** `create_runtime()` loads a `.dvm` model with `Ara2Runtime` and a `.tflite` model with `TfLiteRuntime`.
+
+**Connection:** The ARA-2 proxy, at the UNIX socket named by `--delegate`, or found by `ara2::Session::connect` when that is empty or not an existing socket.
+
+**Tensors:** DMA-BUF over a UNIX socket, with the planar input rendered in place by the OpenGL backend and the outputs decoded in place. Heap memory otherwise, with CPU copies on both sides.
+
+**Execution:** `infer_frame()` runs one frame at a time. With `--pipeline`, `Ara2Runtime::into_parts` splits the runtime into an engine and two input and two output sets that `Pipeline` cycles between its threads and the main loop.
 
 ---
 
@@ -546,7 +559,7 @@ DMA buffers are allocated from physically contiguous memory, required for G2D ha
 The `Decoder` (from `edgefirst_hal::decoder`) is constructed via `DecoderBuilder` using one of three configuration sources, in priority order:
 
 1. **External config file** (`--edgefirst-config path.yaml`): Explicit YAML/JSON configuration
-2. **Model metadata**: `edgefirst.yaml` embedded in TFLite model FlatBuffers metadata
+2. **Model metadata**: `edgefirst.yaml` or `edgefirst.json` in the zip archive embedded in a `.tflite` or `.dvm` model
 3. **Shape-based guessing** (fallback): Heuristic analysis of output tensor shapes via `guess_model_config()`
 
 ```mermaid

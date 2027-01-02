@@ -14,9 +14,13 @@
 # ---------------------------------------------------------------------------
 # Model Path
 # ---------------------------------------------------------------------------
-# Path to the inference model file (e.g., a .tflite model). This is required
-# and the service will not start without it. Place model files in a known
-# location such as /usr/share/edgefirst/models/.
+# Path to the inference model file. This is required and the service will not
+# start without it. Place model files in a known location such as
+# /usr/share/edgefirst/models/. The file extension selects the runtime:
+#   .tflite - TensorFlow Lite, on the NPU or CPU as DELEGATE selects
+#   .dvm    - NXP Ara240 (ARA-2), through the ARA-2 proxy
+# Example for the Ara240, with DELEGATE left empty:
+#   MODEL="/usr/share/edgefirst/models/yolov8s-seg-int16.dvm"
 MODEL=""
 
 # ---------------------------------------------------------------------------
@@ -28,12 +32,22 @@ MODEL=""
 EDGEFIRST_CONFIG=""
 
 # ---------------------------------------------------------------------------
-# TFLite Delegate
+# TFLite Delegate or ARA-2 Proxy Socket
 # ---------------------------------------------------------------------------
-# Path to TFLite delegate shared library. Leave empty for CPU-only inference.
+# With a .tflite model, the path to a TFLite delegate shared library. Leave
+# empty to use the Neutron delegate for a model converted for it, else the VX
+# delegate if installed, else XNNPACK on the CPU. Set to "cpu" for CPU
+# inference without a delegate, or "xnnpack" for XNNPACK.
 # Examples:
 #   i.MX 8M Plus NPU: DELEGATE="/usr/lib/libvx_delegate.so"
 #   i.MX 95 Neutron:   DELEGATE="/usr/lib/libneutron_delegate.so"
+#
+# With a .dvm model, the path to the ARA-2 proxy's UNIX socket. Leave empty to
+# use the first of: ARA2_SOCKET if set, /var/run/proxy.sock if it exists,
+# /var/run/ara2.sock if it exists, a running proxy process. Only that one is
+# tried, even if its proxy has stopped. A path that is not an existing socket,
+# such as a TFLite delegate, is ignored without a message and the proxy is
+# chosen the same way.
 DELEGATE=""
 
 # ---------------------------------------------------------------------------
@@ -79,8 +93,11 @@ SSD_MODEL="false"
 # Pipelined Inference
 # ---------------------------------------------------------------------------
 # Overlap preprocessing, inference and decoding of consecutive frames on
-# separate threads. Needs a runtime with fd-backed tensors (ARA-2); other
-# runtimes run serially.
+# separate threads. Needs a .dvm model and a proxy connected through a UNIX
+# socket; otherwise the service logs a warning and runs one frame at a time.
+# With true or false, the service exits with a failure when an inference fails,
+# and an inference times out after about 1 s. With true, it also exits when an
+# inference call has not returned after 2 s.
 PIPELINE="false"
 
 # ---------------------------------------------------------------------------

@@ -69,7 +69,7 @@ pub struct Args {
     #[arg(long, env = "OUTPUT_TOPIC", default_value = "model/output")]
     pub output_topic: String,
 
-    /// Path to the inference model file (e.g., .tflite)
+    /// Path to the inference model file (.tflite, or .dvm for ARA-2)
     #[arg(short, long, env = "MODEL", required = true)]
     pub model: PathBuf,
 
@@ -83,7 +83,9 @@ pub struct Args {
     #[arg(long, env = "LABELS", default_value = "label", value_enum)]
     pub labels: LabelSetting,
 
-    /// Path to TFLite delegate shared library (empty = CPU only)
+    /// Path to the TFLite delegate shared library, xnnpack, or cpu (empty =
+    /// choose automatically). With a .dvm model, path to the ARA-2 proxy socket
+    /// (empty = find the proxy)
     #[arg(long, env = "DELEGATE", default_value = "")]
     pub delegate: String,
 
